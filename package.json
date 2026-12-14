@@ -1,6 +1,6 @@
 {
   "name": "studiolo",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "private": true,
   "description": "Obsidian plugin: a daily page with a pomodoro timer, a kanban board and notes.",
   "main": "src/plugin.js",

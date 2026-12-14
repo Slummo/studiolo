@@ -18,21 +18,21 @@
 .studiolo .el-h2 > h2,
 .sl-section-title {
   border-top: 1px dashed var(--background-modifier-border-hover);
-  padding-top: var(--size-4-5);
-  margin-top: var(--size-4-8);
+  padding-top: var(--size-4-6);
+  margin-top: var(--size-4-12);
 }
 
 /* Editor lines can't take margins (CodeMirror measures them), so the line gets the whole gap as
    padding and the rule is drawn inside it. */
 .studiolo .cm-line.HyperMD-header-2 {
   position: relative;
-  padding-top: calc(var(--size-4-8) + var(--size-4-5));
+  padding-top: calc(var(--size-4-12) + var(--size-4-6));
 }
 
 .studiolo .cm-line.HyperMD-header-2::before {
   content: '';
   position: absolute;
-  top: var(--size-4-8);
+  top: var(--size-4-12);
   left: 0;
   right: 0;
   border-top: 1px dashed var(--background-modifier-border-hover);
@@ -54,14 +54,76 @@
 }
 
 .sl-catchup .sl-live + .sl-live:not(.is-empty) {
-  margin-top: var(--size-4-4);
+  margin-top: var(--size-4-6);
+}
+
+/* The Catch up title minimizes the section to a line of counts. */
+.sl-catchup-title {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  cursor: pointer;
+}
+
+.sl-catchup-summary {
+  display: none;
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-normal);
+}
+
+.sl-catchup.is-minimized .sl-catchup-summary {
+  display: inline-flex;
+}
+
+.sl-catchup.is-minimized .sl-live {
+  display: none;
 }
 
 /* Breathing room between a section heading and the block under it. */
 .sl-live,
 .sl-board,
 .sl-notes-bar {
-  margin-block: var(--size-4-2);
+  margin-block: var(--size-4-3);
+}
+
+/* Blocks turned off in settings, and a notes bar with nothing to offer. */
+.sl-off,
+.sl-notes-bar:empty {
+  display: none;
+}
+
+/* Counts per lane: "2 to do", "1 doing", "3 done". */
+.sl-counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sl-count {
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  line-height: 1.6;
+  color: var(--text-muted);
+  background: var(--background-modifier-hover);
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-count-todo {
+  color: var(--sl-todo, var(--color-blue));
+  background: color-mix(in srgb, var(--sl-todo, var(--color-blue)) 14%, transparent);
+}
+
+.sl-count-doing {
+  color: var(--sl-doing, var(--color-orange));
+  background: color-mix(in srgb, var(--sl-doing, var(--color-orange)) 14%, transparent);
+}
+
+.sl-count-done {
+  color: var(--sl-done, var(--color-green));
+  background: color-mix(in srgb, var(--sl-done, var(--color-green)) 14%, transparent);
 }
 
 .sl-muted {
@@ -337,7 +399,7 @@
   container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
 .sl-cat {
@@ -451,7 +513,7 @@
   cursor: pointer;
 }
 
-.sl-card-text {
+.sl-card-body {
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -461,15 +523,81 @@
   text-decoration: line-through;
 }
 
-.sl-card-more {
+/* Copy and menu buttons appear on hover; always shown on touch screens. */
+.sl-card-tools {
+  display: flex;
+  flex: 0 0 auto;
   opacity: 0;
   transition: opacity 0.1s;
 }
 
-.sl-card:hover .sl-card-more,
-.sl-card-more:focus-visible,
-.is-mobile .sl-card-more {
+.sl-card-tools .sl-btn.sl-icon {
+  padding: 0 4px;
+  min-width: 22px;
+  height: 22px;
+}
+
+.sl-card:hover .sl-card-tools,
+.sl-card-tools:focus-within,
+.is-mobile .sl-card-tools {
   opacity: 1;
+}
+
+/* Subtasks, under the card text. */
+.sl-subs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.sl-sub {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--font-ui-smaller);
+}
+
+.sl-sub .sl-check {
+  margin: 2px 0 0;
+  flex: 0 0 auto;
+}
+
+.sl-sub-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sl-sub.is-done .sl-sub-text {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.sl-sub .sl-btn.sl-sub-more {
+  height: 18px;
+  min-width: 18px;
+  padding: 0 2px;
+  opacity: 0;
+}
+
+.sl-sub:hover .sl-sub-more,
+.sl-sub-more:focus-visible,
+.is-mobile .sl-sub .sl-sub-more {
+  opacity: 1;
+}
+
+.sl-sub-count {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-btn.sl-fold {
+  align-self: flex-start;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
 }
 
 .sl-lane input.sl-add {
@@ -482,6 +610,18 @@
 .sl-lane input.sl-add:focus {
   border-style: solid;
   background: var(--background-primary);
+}
+
+/* Doing and Done take new tasks too, but stay quiet until the lane is in use. */
+.sl-lane-doing input.sl-add,
+.sl-lane-done input.sl-add {
+  opacity: 0.5;
+}
+
+.sl-lane:hover input.sl-add,
+.sl-lane input.sl-add:focus,
+.is-mobile .sl-lane input.sl-add {
+  opacity: 1;
 }
 
 .sl-board-foot {
@@ -558,6 +698,22 @@
   padding: 0 2px;
 }
 
+.sl-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sl-group.is-minimized .sl-group-list {
+  display: none;
+}
+
+.sl-live .sl-check {
+  margin: 0;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+
 .sl-item {
   display: flex;
   align-items: center;
@@ -605,7 +761,7 @@
    brainstorm slot, right where the brainstorm will appear. */
 
 .sl-plan-bar:not(:empty) {
-  margin-bottom: var(--size-4-3);
+  margin-bottom: var(--size-4-4);
 }
 
 .sl-notes-bar {
@@ -688,8 +844,31 @@
   opacity: 1;
 }
 
+/* Room around each sheet. Reading view takes margins; in Live Preview the callout sits in an
+   editor widget, which gets padding instead so CodeMirror measures its height right. */
+.markdown-preview-view .callout[data-callout^='studiolo-'] {
+  margin-block: var(--size-4-6);
+}
+
+.studiolo .cm-embed-block.cm-callout:has(> .callout[data-callout^='studiolo-']) {
+  padding-block: var(--size-4-3);
+}
+
+/* The brainstorm sits between the Plan title and the board, so it gets a tint of its own to
+   stand out from both. */
 .callout[data-callout='studiolo-brainstorm'] {
   --callout-icon: lucide-lightbulb;
+  background: color-mix(in srgb, var(--color-yellow) 8%, var(--background-primary));
+  border-color: color-mix(in srgb, var(--color-yellow) 45%, var(--background-modifier-border));
+}
+
+.callout[data-callout='studiolo-brainstorm']::before {
+  background: rgba(var(--color-yellow-rgb), 0.7);
+}
+
+.callout[data-callout='studiolo-brainstorm'] .callout-icon,
+.callout[data-callout='studiolo-brainstorm'] .callout-icon .svg-icon {
+  color: var(--color-yellow);
 }
 
 .callout[data-callout='studiolo-evening'] {

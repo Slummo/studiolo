@@ -119,18 +119,18 @@ const fire = (el, type, props = {}) => { const e = new window.Event(type, { bubb
 const HEADING_NOTE = [
   '---', 'studiolo: 2026-10-18', '---', '# Sunday 18 October 2026', '',
   '```studiolo-nav', '```', '', '```studiolo-timer', '```', '',
-  '## ⚠️ Left behind', '```studiolo-carryover', '```', '',
-  '## 📋 Tasks', '```studiolo-board', '```', '',
-  '## 📨 From previous days', '```studiolo-previous', '```', '',
-  '## 💭 Brainstorm', '- ', '', '## 📝 Notes for today', '- ', '', '## 🏆 Results of today', '- ', '',
-  '## 💡 What I learned', '- ', '', '## ➡️ Notes for next days', '- ', '',
+  '## Left behind', '```studiolo-carryover', '```', '',
+  '## Tasks', '```studiolo-board', '```', '',
+  '## From previous days', '```studiolo-previous', '```', '',
+  '## Brainstorm', '- ', '', '## Notes for today', '- ', '', '## Results of today', '- ', '',
+  '## What I learned', '- ', '', '## Notes for next days', '- ', '',
 ].join('\n');
 const BLOCK_FENCE = (k) => '```' + T.BLOCK[k];
 
 let passed = 0;
 async function test(name, fn) {
-  try { await fn(); passed++; console.log('  ✓', name); }
-  catch (e) { console.log('  ✗', name); console.log(e); process.exitCode = 1; }
+  try { await fn(); passed++; console.log('  ok  ', name); }
+  catch (e) { console.log('  FAIL', name); console.log(e); process.exitCode = 1; }
 }
 
 (async () => {
@@ -170,7 +170,7 @@ async function test(name, fn) {
   });
 
   await test('pending notes and resolving, under headings', () => {
-    const note = HEADING_NOTE.replace('## ➡️ Notes for next days\n- ', '## ➡️ Notes for next days\n- call Marco\n- [ ] buy milk\n- [x] already seen\n  - nested ignored');
+    const note = HEADING_NOTE.replace('## Notes for next days\n- ', '## Notes for next days\n- call Marco\n- [ ] buy milk\n- [x] already seen\n  - nested ignored');
     const items = T.pendingNotes(note);
     assert.deepStrictEqual(items.map((i) => i.text), ['call Marco', 'buy milk']);
     assert.strictEqual(T.resolveLine('- call Marco'), '- [x] call Marco');
@@ -187,9 +187,9 @@ async function test(name, fn) {
 
   await test('insert into section: heading placeholder, then appends', () => {
     let note = T.insertIntoSection(HEADING_NOTE, /notes for today/i, '- one');
-    assert.ok(note.includes('## 📝 Notes for today\n- one\n\n## 🏆'));
+    assert.ok(note.includes('## Notes for today\n- one\n\n## Results'));
     note = T.insertIntoSection(note, /notes for today/i, '- two');
-    assert.ok(note.includes('## 📝 Notes for today\n- one\n- two\n\n## 🏆'));
+    assert.ok(note.includes('## Notes for today\n- one\n- two\n\n## Results'));
     assert.strictEqual(T.insertIntoSection('# nothing here', /notes for today/i, '- x'), null);
   });
 
@@ -230,7 +230,7 @@ async function test(name, fn) {
   await test('heading pages: their sections count, and new callouts fit around them', () => {
     assert.deepStrictEqual(T.noteSections(HEADING_NOTE).map((s) => s.kind), ['brainstorm', 'today', 'evening', 'evening', 'next']);
     const r = T.addNoteSection(HEADING_NOTE, 'other', 'Ideas');
-    assert.ok(r.content.includes('- \n\n> [!studiolo-note] Ideas\n> \n\n## ➡️ Notes for next days'));
+    assert.ok(r.content.includes('- \n\n> [!studiolo-note] Ideas\n> \n\n## Notes for next days'));
     assert.strictEqual(r.content.split('\n')[r.line], '> ');
   });
 
@@ -460,7 +460,7 @@ async function test(name, fn) {
     const el = document.createElement('div');
     document.body.appendChild(el);
     p.renderNav(el, ctxFor(todayPath));
-    assert.ok(el.textContent.includes('←') && el.textContent.includes('Today'));
+    assert.ok(el.querySelector('[data-icon="chevron-left"]') && el.textContent.includes('Today'));
     const tel = document.createElement('div');
     document.body.appendChild(tel);
     p.renderTimer(tel, ctxFor(todayPath));
@@ -554,7 +554,7 @@ async function test(name, fn) {
     fire([...el.querySelectorAll('button')].find((b) => b.textContent === 'Work'), 'click');
     await tick(); await tick();
     assert.strictEqual(app.vault.files.get(todayPath), before, 'file untouched');
-    assert.strictEqual(el.querySelectorAll('input.sl-add').length, 1, 'redrawn with an input');
+    assert.strictEqual(el.querySelectorAll('input.sl-add').length, 3, 'redrawn with an input in each lane');
   });
 
   await test('a moved pending note is ticked only if its text is unique', async () => {
@@ -562,16 +562,16 @@ async function test(name, fn) {
     const d1 = today.clone().subtract(1, 'days');
     const p1 = `Journal/${d1.format('YYYY-MM-DD')}.md`;
     await p.ensureNote(d1);
-    await app.vault.process(app.vault.getAbstractFileByPath(p1), () => HEADING_NOTE.replace('## ➡️ Notes for next days\n- ', '## ➡️ Notes for next days\n- call Marco'));
+    await app.vault.process(app.vault.getAbstractFileByPath(p1), () => HEADING_NOTE.replace('## Notes for next days\n- ', '## Notes for next days\n- call Marco'));
     const [it] = await p.collectPending(today);
     // a line is inserted above, and the same text also appears in "Notes for today"
-    await app.vault.process(app.vault.getAbstractFileByPath(p1), (c) => c.replace('## 📝 Notes for today\n- ', '## 📝 Notes for today\n- call Marco\n- other'));
+    await app.vault.process(app.vault.getAbstractFileByPath(p1), (c) => c.replace('## Notes for today\n- ', '## Notes for today\n- call Marco\n- other'));
     assert.strictEqual(await p.resolvePending(it), false);
     assert.ok(!app.vault.files.get(p1).includes('[x]'), 'nothing ticked');
     // without the duplicate, the moved line is followed
-    await app.vault.process(app.vault.getAbstractFileByPath(p1), (c) => c.replace('## 📝 Notes for today\n- call Marco', '## 📝 Notes for today\n- something'));
+    await app.vault.process(app.vault.getAbstractFileByPath(p1), (c) => c.replace('## Notes for today\n- call Marco', '## Notes for today\n- something'));
     assert.strictEqual(await p.resolvePending(it), true);
-    assert.ok(app.vault.files.get(p1).includes('## ➡️ Notes for next days\n- [x] call Marco'));
+    assert.ok(app.vault.files.get(p1).includes('## Notes for next days\n- [x] call Marco'));
   });
 
   await test('vault changes only refresh views of later days, nav always', async () => {
@@ -683,7 +683,7 @@ async function test(name, fn) {
     p.refreshLive(false);
     await tick(); await tick();
     assert.ok(!section.classList.contains('sl-hidden'));
-    assert.strictEqual(section.querySelector('.sl-section-title').textContent, 'Catch up');
+    assert.strictEqual(section.querySelector('.sl-catchup-label').textContent, 'Catch up');
     assert.ok(!section.querySelector('.sl-carryover').classList.contains('is-empty'));
     assert.ok(section.querySelector('.sl-previous').classList.contains('is-empty'), 'no notes: that list is hidden');
   });
@@ -777,6 +777,209 @@ async function test(name, fn) {
     p.applyLaneColors();
     assert.strictEqual(root.style.getPropertyValue('--sl-todo'), '#123456');
     assert.strictEqual(root.style.getPropertyValue('--sl-doing'), '');
+    void app;
+  });
+
+  console.log('1.1.0');
+
+  await test('subtasks: indented checkboxes belong to the card above and survive a rewrite', () => {
+    const src = '## Work\n- [ ] Parent\n  - [x] One\n\t- [ ] Two\n- [ ] Next';
+    const b = T.parseBoard(src);
+    assert.deepStrictEqual(b.cards.map((c) => [c.text, c.subs.map((s) => s.status + s.text)]), [['Parent', ['xOne', ' Two']], ['Next', []]]);
+    assert.strictEqual(T.serializeBoard(b), '## Work\n- [ ] Parent\n  - [x] One\n  - [ ] Two\n- [ ] Next');
+    // an indented checkbox right under a heading has no parent: it stays a card
+    assert.strictEqual(T.parseBoard('## Work\n  - [ ] Loose').cards[0].text, 'Loose');
+    assert.strictEqual(T.cardText(b.cards[0]), 'Parent\n  - One\n  - Two');
+  });
+
+  await test('pasted lines: one task each, markers dropped, indented lines as subtasks', () => {
+    const cards = T.parseTaskLines('- [ ] Alpha\n  - [x] sub\n\n1. Beta (since 2026-10-01)\nGamma\n', '/');
+    assert.deepStrictEqual(cards.map((c) => [c.status, c.text, c.since, c.subs.length]), [['/', 'Alpha', null, 1], ['/', 'Beta', '2026-10-01', 0], ['/', 'Gamma', null, 0]]);
+    assert.strictEqual(cards[0].subs[0].status, 'x');
+  });
+
+  await test('diff range and category matching', () => {
+    assert.deepStrictEqual(T.diffRange('abcXdef', 'abcYYdef'), { from: 3, to: 4, text: 'YY' });
+    assert.deepStrictEqual(T.diffRange('aaa', 'aaaa'), { from: 3, to: 3, text: 'a' });
+    assert.strictEqual(T.matchCategory(T.parseBoard('## Work'), ' work '), 'Work');
+    assert.strictEqual(T.matchCategory(T.parseBoard('## Work'), 'Study'), 'Study');
+  });
+
+  await test('catch up into a category already on today\'s board adds to it, whatever the case', async () => {
+    const { p, app } = makePlugin();
+    const d1 = today.clone().subtract(1, 'days');
+    const p1 = `Journal/${d1.format('YYYY-MM-DD')}.md`;
+    await p.ensureNote(d1); await p.ensureNote(today);
+    await app.vault.process(app.vault.getAbstractFileByPath(p1), (c) => T.replaceBlockBody(c, T.BLOCK.board, '## work\n- [ ] Old\n  - [x] half'));
+    await p.addCategory(todayPath, 'Work');
+    await p.addCard(todayPath, 'Work', 'Mine', null);
+    for (const it of await p.collectLeftBehind(today)) await p.carryTo(todayPath, it);
+    const d = d1.format('YYYY-MM-DD');
+    assert.strictEqual(T.getBlockBody(app.vault.files.get(todayPath), T.BLOCK.board), `## Work\n- [ ] Mine\n- [ ] Old (since ${d})\n  - [x] half`);
+  });
+
+  await test('a page open in the editor is read and written through the editor', async () => {
+    const { p, app } = makePlugin();
+    await p.ensureNote(today);
+    // the editor holds a change not saved to disk yet
+    let buf = T.replaceBlockBody(app.vault.files.get(todayPath), T.BLOCK.board, '## Work\n- [ ] Typed');
+    const pos = (o) => ({ offset: o });
+    const view = Object.create(require('obsidian').MarkdownView.prototype);
+    Object.assign(view, {
+      file: { path: todayPath },
+      getMode: () => 'source',
+      editor: {
+        getValue: () => buf,
+        offsetToPos: pos,
+        replaceRange: (text, from, to) => { buf = buf.slice(0, from.offset) + text + buf.slice(to.offset); },
+      },
+    });
+    app.workspace.iterateAllLeaves = (fn) => fn({ view });
+    const disk = app.vault.files.get(todayPath);
+    await p.addCard(todayPath, 'Work', 'Added', null);
+    assert.strictEqual(T.getBlockBody(buf, T.BLOCK.board), '## Work\n- [ ] Typed\n- [ ] Added');
+    assert.strictEqual(app.vault.files.get(todayPath), disk, 'the file on disk is left to the editor to save');
+  });
+
+  await test('board: add straight into Doing, paste several lines into Done, subtasks from the menu', async () => {
+    const { p, app } = makePlugin();
+    await p.ensureNote(today);
+    const body = () => T.getBlockBody(app.vault.files.get(todayPath), T.BLOCK.board);
+    const render = () => { const el = document.createElement('div'); document.body.appendChild(el); p.renderBoard(body(), el, ctxFor(todayPath)); return el; };
+    await p.addCategory(todayPath, 'Work');
+    let el = render();
+    const doing = el.querySelector('.sl-lane-doing input.sl-add');
+    doing.value = 'Now';
+    fire(doing, 'keydown', { key: 'Enter' });
+    await tick();
+    fire(el.querySelector('.sl-lane-done input.sl-add'), 'paste', { clipboardData: { getData: () => '- A\n- B\n' } });
+    await tick();
+    assert.strictEqual(body(), '## Work\n- [/] Now\n- [x] A\n- [x] B');
+
+    el = render();
+    fire(el.querySelector('.sl-lane-doing .sl-card-more'), 'click');
+    const Modal = require('obsidian').Modal;
+    const open = Modal.prototype.open;
+    let modal = null;
+    Modal.prototype.open = function () { modal = this; open.call(this); };
+    lastMenu.click('Add subtask...');
+    Modal.prototype.open = open;
+    modal.contentEl.querySelector('input').value = 'Step';
+    fire(modal.contentEl.querySelector('input'), 'keydown', { key: 'Enter' });
+    await tick();
+    assert.ok(body().startsWith('## Work\n- [/] Now\n  - [ ] Step\n'));
+
+    el = render();
+    assert.strictEqual(el.querySelector('.sl-sub-count').textContent, '0/1');
+    const sub = el.querySelector('.sl-sub input.sl-check');
+    sub.checked = true;
+    fire(sub, 'change');
+    await tick();
+    assert.ok(body().includes('  - [x] Step'));
+  });
+
+  await test('board: long lanes fold, counts per lane in the category head', async () => {
+    const { p, app } = makePlugin();
+    p.settings = Object.assign({}, p.settings, { laneLimit: 2 });
+    await p.ensureNote(today);
+    const src = '## Work\n- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n- [/] e\n- [x] f';
+    await app.vault.process(app.vault.getAbstractFileByPath(todayPath), (c) => T.replaceBlockBody(c, T.BLOCK.board, src));
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    p.renderBoard(src, el, ctxFor(todayPath));
+    assert.strictEqual(el.querySelectorAll('.sl-lane-todo .sl-card').length, 2);
+    assert.strictEqual(el.querySelector('.sl-lane-todo .sl-fold').textContent, 'Show 2 more');
+    assert.strictEqual(el.querySelector('.sl-cat-head .sl-counts').textContent, '4 to do1 doing1 done');
+    fire(el.querySelector('.sl-lane-todo .sl-fold'), 'click');
+    assert.strictEqual(el.querySelectorAll('.sl-lane-todo .sl-card').length, 4);
+    assert.strictEqual(el.querySelector('.sl-lane-todo .sl-fold').textContent, 'Show less');
+  });
+
+  await test('copy: a card, and a category as a checklist', async () => {
+    const { p } = makePlugin();
+    const copied = [];
+    const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async (t) => copied.push(t) } }, configurable: true });
+    await p.ensureNote(today);
+    const src = '## Work\n- [ ] One (since 2026-10-01)\n  - [ ] sub\n- [x] Two\n- [-] Gone';
+    const el = document.createElement('div');
+    p.renderBoard(src, el, ctxFor(todayPath));
+    fire(el.querySelector('.sl-card-copy'), 'click');
+    await tick();
+    fire(el.querySelector('.sl-cat-head [aria-label="Category actions"]'), 'click');
+    lastMenu.click('Copy tasks (2)');
+    await tick();
+    Object.defineProperty(globalThis, 'navigator', nav);
+    assert.deepStrictEqual(copied, ['One\n  - sub', '- [ ] One\n  - [ ] sub\n- [x] Two']);
+  });
+
+  await test('catch up: notes first, bulk actions on the selection, minimized to counts', async () => {
+    const { p, app } = makePlugin();
+    const d1 = today.clone().subtract(1, 'days');
+    const p1 = `Journal/${d1.format('YYYY-MM-DD')}.md`;
+    await p.ensureNote(d1); await p.ensureNote(today);
+    await app.vault.process(app.vault.getAbstractFileByPath(p1), (c) => {
+      let n = T.replaceBlockBody(c, T.BLOCK.board, '## Work\n- [ ] A\n- [/] B\n- [ ] C');
+      n = T.addNoteSection(n, 'next').content;
+      return T.insertIntoSection(n, /notes for next days/i, '- read me');
+    });
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    p.renderCatchup(el, ctxFor(todayPath));
+    await tick(); await tick();
+    const lists = [...el.querySelectorAll('.sl-live')].map((n) => n.classList[1]);
+    assert.deepStrictEqual(lists, ['sl-previous', 'sl-carryover']);
+
+    const rowOf = (txt) => [...el.querySelectorAll('.sl-carryover .sl-item')].find((r) => r.textContent.includes(txt));
+    for (const t of ['A', 'C']) {
+      const cb = rowOf(`${t}`).querySelector('input.sl-check');
+      cb.checked = true;
+      fire(cb, 'change');
+    }
+    const group = el.querySelector('.sl-carryover .sl-group-head input.sl-check');
+    assert.ok(group.indeterminate, 'group box shows a partial selection');
+    const bulk = [...el.querySelectorAll('.sl-carryover .sl-live-head button')].map((b) => b.textContent);
+    assert.deepStrictEqual(bulk, ['Move 2 to today', 'Done (2)', 'Archive (2)', 'Clear']);
+    fire([...el.querySelectorAll('.sl-carryover .sl-live-head button')].find((b) => b.textContent === 'Archive (2)'), 'click');
+    await tick(); await tick(); await tick();
+    assert.ok(T.getBlockBody(app.vault.files.get(p1), T.BLOCK.board).includes('- [-] A\n- [/] B\n- [-] C'));
+    assert.deepStrictEqual([...el.querySelectorAll('.sl-carryover .sl-live-head button')].map((b) => b.textContent), ['Move all to today']);
+
+    const section = el.querySelector('.sl-catchup');
+    fire(section.querySelector('.sl-catchup-title'), 'click');
+    assert.ok(section.classList.contains('is-minimized'));
+    assert.strictEqual(section.querySelector('.sl-catchup-summary').textContent, '1 doing1 note');
+    assert.ok(p.isMinimized('catchup'), 'remembered');
+  });
+
+  await test('settings: hidden slots, timer and nav; an empty notes bar is left empty', async () => {
+    const { p, app } = makePlugin();
+    p.settings = Object.assign({}, p.settings, { noteSlots: { brainstorm: false, today: true, evening: false, next: false, other: false } });
+    await p.ensureNote(today);
+    const bar = document.createElement('div');
+    document.body.appendChild(bar);
+    p.renderNotesBar(bar, ctxFor(todayPath));
+    await tick();
+    assert.deepStrictEqual([...bar.querySelectorAll('button')].map((b) => b.textContent), ['Notes for today']);
+    const board = document.createElement('div');
+    p.renderBoard('', board, ctxFor(todayPath));
+    await tick();
+    assert.strictEqual(board.querySelector('.sl-plan-bar').childElementCount, 0, 'no brainstorm slot');
+    await p.addNote(todayPath, 'today');
+    p.refreshLive(false);
+    await tick();
+    assert.strictEqual(bar.firstChild.childElementCount, 0, 'nothing left to offer');
+
+    const tel = document.createElement('div');
+    p.renderTimer(tel, ctxFor(todayPath));
+    const nel = document.createElement('div');
+    p.renderNav(nel, ctxFor(todayPath));
+    assert.ok(!tel.firstChild.classList.contains('sl-off'));
+    p.settings.showTimer = false;
+    p.settings.showNav = false;
+    p.refreshViews();
+    assert.ok(tel.firstChild.classList.contains('sl-off'));
+    assert.ok(nel.firstChild.classList.contains('sl-off'));
     void app;
   });
 

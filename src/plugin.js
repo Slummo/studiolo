@@ -61,6 +61,14 @@ const DEFAULT_SETTINGS = {
   systemNotification: true,
   // Hex colors; empty means the theme color from LANES.
   laneColors: { todo: '', doing: '', done: '' },
+  // Cards a lane shows before the rest fold behind "Show more". 0 shows them all.
+  laneLimit: 5,
+  showNav: true,
+  showTimer: true,
+  catchupTasks: true,
+  catchupNotes: true,
+  // Which "add a note" buttons a page offers. A section already on the page is always shown.
+  noteSlots: { brainstorm: true, today: true, evening: true, next: true, other: true },
 };
 
 // Pure helpers, no Obsidian or DOM. Exported for the tests.
@@ -105,6 +113,16 @@ function cardLine(c) {
   return `- [${c.status}] ${c.text}${c.since ? ` (since ${c.since})` : ''}`;
 }
 
+/** The card's line followed by its subtasks, indented under it. */
+function cardLines(c) {
+  return [cardLine(c), ...(c.subs || []).map((s) => `  - [${s.status}] ${s.text}`)];
+}
+
+/** Plain text of a card for the clipboard: its text, then its subtasks as a list. */
+function cardText(c) {
+  return [c.text, ...(c.subs || []).map((s) => `  - ${s.text}`)].join('\n');
+}
+
 function cardKey(c) {
   return `${c.category}\u0000${cardLine(c)}`;
 }
@@ -121,6 +139,10 @@ function cardKey(c) {
  *
  *   ## Study
  *   - [ ] Chapter 3 (since 2026-10-16)
+ *     - [x] Exercises
+ *     - [ ] Summary
+ *
+ * Indented checkbox lines are subtasks of the card above them.
  */
 function parseBoard(text) {
   // Lines that are neither headings nor cards (hand-written notes, say) are kept in `extra`
@@ -128,29 +150,88 @@ function parseBoard(text) {
   // never drops them.
   const board = { categories: [], cards: [], extra: {} };
   let cat = null;
+  let last = null;
+  const keep = (line) => {
+    const k = cat === null ? '' : cat;
+    (board.extra[k] = board.extra[k] || []).push(line);
+  };
   for (const raw of String(text || '').split('\n')) {
     const line = raw.replace(/\s+$/, '');
     if (!line.trim()) continue;
     const hd = /^\s*#{1,6}\s+(.+)$/.exec(line);
     if (hd) {
       cat = hd[1].trim();
+      last = null;
       if (!board.categories.includes(cat)) board.categories.push(cat);
       continue;
     }
-    const m = /^\s*[-*+]\s+\[(.)\]\s?(.*)$/.exec(line);
-    const { text: t, since } = m ? splitSince(m[2]) : { text: '' };
+    const m = /^(\s*)[-*+]\s+\[(.)\]\s?(.*)$/.exec(line);
+    if (m && m[1].length && last) {
+      if (m[3].trim()) last.subs.push({ status: m[2], text: m[3].trim() });
+      else keep(line);
+      continue;
+    }
+    const { text: t, since } = m ? splitSince(m[3]) : { text: '' };
     if (!t) {
-      const k = cat === null ? '' : cat;
-      (board.extra[k] = board.extra[k] || []).push(line);
+      keep(line);
       continue;
     }
     if (cat === null) {
       cat = 'General';
       if (!board.categories.includes(cat)) board.categories.push(cat);
     }
-    board.cards.push({ status: m[1], text: t, since, category: cat });
+    last = { status: m[2], text: t, since, category: cat, subs: [] };
+    board.cards.push(last);
   }
   return board;
+}
+
+/**
+ * Cards from pasted text, one per line. List markers and checkboxes are dropped; the lane the
+ * text is pasted into decides the status. Indented lines become subtasks of the line above.
+ */
+function parseTaskLines(text, status) {
+  const out = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const m = /^(\s*)(?:(?:[-*+]|\d+[.)])\s+)?(?:\[(.)\]\s*)?(.*)$/.exec(raw.replace(/\s+$/, ''));
+    const t = m[3].trim();
+    if (!t) continue;
+    const prev = out[out.length - 1];
+    if (m[1].length && prev) {
+      prev.subs.push({ status: m[2] === 'x' || m[2] === 'X' ? 'x' : ' ', text: t });
+      continue;
+    }
+    const { text: clean, since } = splitSince(t);
+    out.push({ status, text: clean, since, subs: [] });
+  }
+  return out;
+}
+
+/** Category of `board` with the same name as `name`, ignoring case and spaces, else `name`. */
+function matchCategory(board, name) {
+  const norm = (x) => String(x).trim().replace(/\s+/g, ' ').toLowerCase();
+  const cats = board.categories.concat(board.cards.map((c) => c.category));
+  return cats.find((c) => norm(c) === norm(name)) || name;
+}
+
+/** The smallest edit turning `a` into `b`: replace a.slice(from, to) with `text`. */
+function diffRange(a, b) {
+  let p = 0;
+  const max = Math.min(a.length, b.length);
+  while (p < max && a[p] === b[p]) p++;
+  let s = 0;
+  while (s < max - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  return { from: p, to: a.length - s, text: b.slice(p, b.length - s) };
+}
+
+/** Counts of cards per lane: { todo, doing, done }. */
+function laneCounts(cards) {
+  const n = { todo: 0, doing: 0, done: 0 };
+  for (const c of cards) {
+    const l = laneOf(c.status);
+    if (l in n) n[l]++;
+  }
+  return n;
 }
 
 function serializeBoard(board) {
@@ -162,7 +243,7 @@ function serializeBoard(board) {
   cats.forEach((cat) => {
     if (out.length) out.push('');
     out.push(`## ${cat}`);
-    for (const c of board.cards) if (c.category === cat) out.push(cardLine(c));
+    for (const c of board.cards) if (c.category === cat) out.push(...cardLines(c));
     out.push(...(extra[cat] || []));
   });
   return out.join('\n');
@@ -498,12 +579,14 @@ function h(tag, cls, text) {
 function button(label, opts = {}) {
   const b = h('button', ['sl-btn', opts.cls].filter(Boolean).join(' '));
   b.type = 'button';
-  if (opts.icon) {
-    const icon = h('span', 'sl-btn-icon');
-    setIcon(icon, opts.icon);
-    b.appendChild(icon);
-  }
+  const icon = (name) => {
+    const el = h('span', 'sl-btn-icon');
+    setIcon(el, name);
+    b.appendChild(el);
+  };
+  if (opts.icon) icon(opts.icon);
   if (label != null) b.appendChild(document.createTextNode(label));
+  if (opts.iconAfter) icon(opts.iconAfter);
   if (opts.title) b.setAttribute('aria-label', opts.title);
   if (opts.disabled) b.disabled = true;
   if (opts.onClick) {
@@ -514,6 +597,71 @@ function button(label, opts = {}) {
     });
   }
   return b;
+}
+
+function checkbox(cls, title) {
+  const cb = h('input', cls);
+  cb.type = 'checkbox';
+  if (title) cb.setAttribute('aria-label', title);
+  cb.addEventListener('click', (e) => e.stopPropagation());
+  return cb;
+}
+
+/** "2 to do, 1 doing" as small pills in the lane colors. Zero counts are left out. */
+function countPills(counts, extra) {
+  const row = h('span', 'sl-counts');
+  for (const l of LANES) {
+    if (counts[l.id]) row.appendChild(h('span', `sl-count sl-count-${l.id}`, `${counts[l.id]} ${l.label.toLowerCase()}`));
+  }
+  for (const [n, label] of extra || []) if (n) row.appendChild(h('span', 'sl-count', `${n} ${label}`));
+  if (!row.childNodes.length) row.appendChild(h('span', 'sl-muted', 'empty'));
+  return row;
+}
+
+/**
+ * Checkbox selection over the items of a live block. The set lives on the view, so it survives
+ * redraws; ids that are gone are dropped. `onChange(chosen)` runs after every change.
+ */
+class Selection {
+  constructor(view, items, idOf, onChange) {
+    this.items = items;
+    this.idOf = idOf;
+    this.onChange = onChange;
+    this.boxes = [];
+    const ids = new Set(items.map(idOf));
+    this.set = view.selected = new Set([...(view.selected || [])].filter((id) => ids.has(id)));
+  }
+
+  chosen() {
+    return this.items.filter((it) => this.set.has(this.idOf(it)));
+  }
+
+  /** A checkbox that selects every item in `list`. */
+  box(list, title) {
+    const cb = checkbox('sl-check', title);
+    cb.addEventListener('change', () => {
+      for (const it of list) {
+        if (cb.checked) this.set.add(this.idOf(it));
+        else this.set.delete(this.idOf(it));
+      }
+      this.sync();
+    });
+    this.boxes.push({ cb, list });
+    return cb;
+  }
+
+  clear() {
+    this.set.clear();
+  }
+
+  sync() {
+    for (const { cb, list } of this.boxes) {
+      const n = list.filter((it) => this.set.has(this.idOf(it))).length;
+      cb.checked = n > 0 && n === list.length;
+      cb.indeterminate = n > 0 && n < list.length;
+    }
+    this.onChange(this.chosen());
+  }
 }
 
 function ageBadge(age, title) {
@@ -868,8 +1016,13 @@ class StudioloPlugin extends Plugin {
     // Categories picked on a board that only hold archived or moved cards. Kept visible for
     // this session so the user gets an input to add to them.
     this.forceShown = new Set();
+    // Lanes showing all their cards past the "Show more" limit, as path::category::lane.
+    this.expandedLanes = new Set();
+    // Blocks that settings can hide: { apply() }.
+    this.blockViews = new Set();
     this.drag = null;
     this.refocus = null;
+    if (!this.ui) this.ui = { minimized: [] };
     this.currentDay = todayStr();
     this.timer = new StudioloTimer(this, this.timerState);
   }
@@ -878,13 +1031,31 @@ class StudioloPlugin extends Plugin {
     const data = (await this.loadData()) || {};
     this.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {});
     this.settings.laneColors = Object.assign({}, DEFAULT_SETTINGS.laneColors, this.settings.laneColors);
+    this.settings.noteSlots = Object.assign({}, DEFAULT_SETTINGS.noteSlots, this.settings.noteSlots);
     if (!Array.isArray(this.settings.categories)) this.settings.categories = DEFAULT_SETTINGS.categories.slice();
     this.timerState = data.timer || null;
+    // View state that outlives a restart: which catch up parts are minimized.
+    this.ui = Object.assign({ minimized: [] }, data.ui || {});
+  }
+
+  isMinimized(key) {
+    return this.ui.minimized.includes(key);
+  }
+
+  setMinimized(key, on) {
+    const list = this.ui.minimized.filter((k) => k !== key);
+    if (on) list.push(key);
+    this.ui.minimized = list;
+    this.persist();
   }
 
   async persist() {
     try {
-      await this.saveData({ settings: this.settings, timer: this.timer ? this.timer.s : this.timerState });
+      await this.saveData({
+        settings: this.settings,
+        timer: this.timer ? this.timer.s : this.timerState,
+        ui: this.ui,
+      });
     } catch (e) {
       console.error('Studiolo: could not save data', e);
     }
@@ -1023,13 +1194,45 @@ class StudioloPlugin extends Plugin {
 
   // writing
 
+  /**
+   * The editor showing `path` in Live Preview or Source mode, if any. A note open there may hold
+   * changes the editor hasn't saved yet, so it is read and written through the editor: writing
+   * the file on disk instead would race with the editor's own save and one would undo the other.
+   */
+  editorFor(path) {
+    let ed = null;
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const v = leaf.view;
+      if (!ed && v instanceof MarkdownView && v.file && v.file.path === path && v.getMode() === 'source') ed = v.editor;
+    });
+    return ed;
+  }
+
+  readFile(file) {
+    const ed = this.editorFor(file.path);
+    return ed ? Promise.resolve(ed.getValue()) : this.app.vault.cachedRead(file);
+  }
+
+  /** Like vault.process(), but through the open editor when there is one. */
+  async process(file, fn) {
+    const ed = this.editorFor(file.path);
+    if (!ed) return this.app.vault.process(file, fn);
+    const old = ed.getValue();
+    const next = fn(old);
+    if (next !== old) {
+      const d = diffRange(old, next);
+      ed.replaceRange(d.text, ed.offsetToPos(d.from), ed.offsetToPos(d.to));
+    }
+    return next;
+  }
+
   /** Runs `fn(board)` on the board block of `path`. `fn` returns false to abort. */
   async editBoard(path, fn) {
     const file = this.getFile(path);
     if (!file) return false;
     let ok = true;
     let missing = false;
-    await this.app.vault.process(file, (content) => {
+    await this.process(file, (content) => {
       const body = getBlockBody(content, BLOCK.board);
       if (body == null) {
         ok = false;
@@ -1077,12 +1280,37 @@ class StudioloPlugin extends Plugin {
     });
   }
 
-  addCard(path, category, text, since) {
+  addCard(path, category, text, since, status) {
+    return this.addCards(path, category, [{ status: status || ' ', text, since: since || null, subs: [] }]);
+  }
+
+  /** Adds cards at the end of `category`, creating it (or reusing one that differs in case). */
+  addCards(path, category, cards) {
     return this.editBoard(path, (b) => {
-      if (!b.categories.includes(category)) b.categories.push(category);
-      b.cards.push({ status: ' ', text, since: since || null, category });
+      const cat = matchCategory(b, category);
+      if (!b.categories.includes(cat)) b.categories.push(cat);
+      for (const c of cards) b.cards.push(Object.assign({ since: null, subs: [] }, c, { category: cat }));
       return true;
     });
+  }
+
+  /** Runs `fn(card, sub, j)` on subtask `j` of a card, if both are still as drawn. */
+  editSub(path, i, key, j, sub, fn) {
+    return this.editBoard(path, (b) => {
+      const c = this.checkCard(b, i, key);
+      const s = c && c.subs[j];
+      if (!s || s.text !== sub.text || s.status !== sub.status) return false;
+      return fn(c, s, j);
+    });
+  }
+
+  async copy(text, what) {
+    try {
+      await navigator.clipboard.writeText(text);
+      new Notice(`Copied ${what}.`);
+    } catch {
+      new Notice('Could not copy to the clipboard.');
+    }
   }
 
   async addCategory(path, name) {
@@ -1101,7 +1329,7 @@ class StudioloPlugin extends Plugin {
 
   async redrawBoards(path) {
     const f = this.getFile(path);
-    const body = f ? getBlockBody(await this.app.vault.cachedRead(f), BLOCK.board) : null;
+    const body = f ? getBlockBody(await this.readFile(f), BLOCK.board) : null;
     if (body == null) return;
     for (const v of this.boardViews) if (v.path === path && v.root.isConnected) v.draw(body);
   }
@@ -1110,7 +1338,7 @@ class StudioloPlugin extends Plugin {
     const file = this.getFile(path);
     if (!file) return false;
     let ok = true;
-    await this.app.vault.process(file, (content) => {
+    await this.process(file, (content) => {
       const lines = content.split('\n');
       let k = idx;
       if (lines[k] !== expected) {
@@ -1135,7 +1363,7 @@ class StudioloPlugin extends Plugin {
     const out = [];
     for (const { f, d } of this.dailyNotes()) {
       if (!d.isBefore(date, 'day')) continue;
-      const body = getBlockBody(await this.app.vault.cachedRead(f), BLOCK.board);
+      const body = getBlockBody(await this.readFile(f), BLOCK.board);
       if (body == null) continue;
       parseBoard(body).cards.forEach((c, i) => {
         if (!isOpen(c.status)) return;
@@ -1151,7 +1379,7 @@ class StudioloPlugin extends Plugin {
     const out = [];
     for (const { f, d } of this.dailyNotes()) {
       if (!d.isBefore(date, 'day')) continue;
-      for (const it of pendingNotes(await this.app.vault.cachedRead(f))) {
+      for (const it of pendingNotes(await this.readFile(f))) {
         out.push(Object.assign(it, { path: f.path, date: d }));
       }
     }
@@ -1160,7 +1388,7 @@ class StudioloPlugin extends Plugin {
 
   async boardCategories(path) {
     const f = this.getFile(path);
-    const body = f ? getBlockBody(await this.app.vault.cachedRead(f), BLOCK.board) : null;
+    const body = f ? getBlockBody(await this.readFile(f), BLOCK.board) : null;
     const own = body != null ? visibleCategories(parseBoard(body)) : [];
     return [...new Set([...own, ...this.settings.categories])];
   }
@@ -1168,14 +1396,16 @@ class StudioloPlugin extends Plugin {
   // actions on previous days
 
   async carryTo(targetPath, it) {
+    // A category already on the target board gets the card, even if its name differs in case.
     const ok = await this.editBoard(targetPath, (b) => {
-      const cat = it.card.category;
+      const cat = matchCategory(b, it.card.category);
       if (!b.categories.includes(cat)) b.categories.push(cat);
       b.cards.push({
         status: laneOf(it.card.status) === 'doing' ? '/' : ' ',
         text: it.card.text,
         since: it.origin,
         category: cat,
+        subs: (it.card.subs || []).map((x) => Object.assign({}, x)),
       });
       return true;
     });
@@ -1191,7 +1421,7 @@ class StudioloPlugin extends Plugin {
     const file = this.getFile(targetPath);
     if (!file) return false;
     const line = `- ${it.text}`;
-    await this.app.vault.process(
+    await this.process(
       file,
       (c) =>
         insertIntoSection(c, TODAY_NOTES_RE, line) ||
@@ -1205,7 +1435,7 @@ class StudioloPlugin extends Plugin {
     const file = this.getFile(path);
     if (!file) return;
     let line = 0;
-    await this.app.vault.process(file, (c) => {
+    await this.process(file, (c) => {
       const r = addNoteSection(c, kindId, title);
       line = r.line;
       return r.content;
@@ -1362,6 +1592,21 @@ class StudioloPlugin extends Plugin {
 
   // navigation
 
+  /** Hides `root` while `settings[key]` is off, now and after every settings change. */
+  hideUnless(root, key, comp) {
+    const v = { apply: () => root.classList.toggle('sl-off', !this.settings[key]) };
+    this.blockViews.add(v);
+    comp.register(() => this.blockViews.delete(v));
+    v.apply();
+  }
+
+  /** Redraws open blocks after a settings change. */
+  refreshViews() {
+    for (const v of this.blockViews) v.apply();
+    this.refreshLive(true);
+    for (const path of new Set([...this.boardViews].map((v) => v.path))) this.redrawBoards(path);
+  }
+
   renderNav(el, ctx) {
     const path = ctx.sourcePath;
     const date = this.dateOfPath(path);
@@ -1373,6 +1618,7 @@ class StudioloPlugin extends Plugin {
     }
     const comp = new MarkdownRenderChild(root);
     ctx.addChild(comp);
+    this.hideUnless(root, 'showNav', comp);
     // No `date` on the view: neighbours can change whenever any daily note is created or deleted.
     const view = {
       root,
@@ -1397,16 +1643,18 @@ class StudioloPlugin extends Plugin {
     root.replaceChildren();
     const row = h('div', 'sl-nav-row');
     row.appendChild(
-      button(prev ? `← ${prev.d.format('ddd D MMM')}` : 'No earlier days', {
+      button(prev ? prev.d.format('ddd D MMM') : 'No earlier days', {
         cls: 'sl-small',
+        icon: prev ? 'chevron-left' : null,
         disabled: !prev,
         onClick: () => prev && this.openFile(prev.f),
       })
     );
     row.appendChild(button('Today', { cls: 'sl-small mod-cta', onClick: () => this.openToday() }));
     row.appendChild(
-      button(next ? `${next.d.format('ddd D MMM')} →` : 'No later days', {
+      button(next ? next.d.format('ddd D MMM') : 'No later days', {
         cls: 'sl-small',
+        iconAfter: next ? 'chevron-right' : null,
         disabled: !next,
         onClick: () => next && this.openFile(next.f),
       })
@@ -1429,6 +1677,7 @@ class StudioloPlugin extends Plugin {
     el.appendChild(root);
     const comp = new MarkdownRenderChild(root);
     ctx.addChild(comp);
+    this.hideUnless(root, 'showTimer', comp);
 
     const tabs = h('div', 'sl-tabs');
     const modes = [
@@ -1595,9 +1844,11 @@ class StudioloPlugin extends Plugin {
     if (foot.childNodes.length) root.appendChild(foot);
 
     if (this.refocus && this.refocus.path === path) {
-      const wanted = this.refocus.cat;
+      const { cat, lane } = this.refocus;
       this.refocus = null;
-      const inp = Array.from(root.querySelectorAll('input.sl-add')).find((i) => i.dataset.cat === wanted);
+      const inp = Array.from(root.querySelectorAll('input.sl-add')).find(
+        (i) => i.dataset.cat === cat && i.dataset.lane === (lane || 'todo')
+      );
       if (inp) window.setTimeout(() => inp.focus(), 0);
     }
   }
@@ -1605,8 +1856,6 @@ class StudioloPlugin extends Plugin {
   renderCategory(board, cats, cat, path, noteDate, comp) {
     const key = `${path}::${cat}`;
     const entries = board.cards.map((c, i) => ({ c, i })).filter((x) => x.c.category === cat);
-    const open = entries.filter((x) => isOpen(x.c.status)).length;
-    const done = entries.filter((x) => laneOf(x.c.status) === 'done').length;
 
     const row = h('div', 'sl-cat');
     row.setCssProps({ '--sl-cat': catColor(cat) });
@@ -1625,7 +1874,7 @@ class StudioloPlugin extends Plugin {
       },
     });
     head.append(toggle, h('span', 'sl-dot'), h('span', 'sl-cat-name', cat));
-    head.appendChild(h('span', 'sl-muted', `${open} open, ${done} done`));
+    head.appendChild(countPills(laneCounts(entries.map((x) => x.c))));
     head.appendChild(h('span', 'sl-spacer'));
     head.appendChild(
       button(null, {
@@ -1651,26 +1900,56 @@ class StudioloPlugin extends Plugin {
     const head = h('div', 'sl-lane-head', lane.label);
     if (entries.length) head.appendChild(h('span', 'sl-lane-count', String(entries.length)));
     laneEl.appendChild(head);
-    const list = h('div', 'sl-lane-list');
-    for (const { c, i } of entries) list.appendChild(this.renderCard(c, i, cats, path, noteDate, comp));
-    laneEl.appendChild(list);
 
-    if (lane.id === 'todo') {
-      const inp = h('input', 'sl-add');
-      inp.type = 'text';
-      inp.placeholder = 'Add a task';
-      inp.dataset.cat = cat;
-      inp.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter' || e.isComposing) return;
-        e.preventDefault();
-        const v = inp.value.replace(/\s*\n\s*/g, ' ').trim();
-        if (!v) return;
-        inp.value = '';
-        this.refocus = { path, cat };
-        this.addCard(path, cat, v, null);
-      });
-      laneEl.appendChild(inp);
+    // Long lanes show their first cards and fold the rest behind a button.
+    const lk = `${path}::${cat}::${lane.id}`;
+    const limit = Math.max(0, Math.round(Number(this.settings.laneLimit) || 0));
+    const folds = limit > 0 && entries.length > limit;
+    const expanded = this.expandedLanes.has(lk);
+    const list = h('div', 'sl-lane-list');
+    for (const { c, i } of folds && !expanded ? entries.slice(0, limit) : entries) {
+      list.appendChild(this.renderCard(c, i, cats, path, noteDate, comp));
     }
+    laneEl.appendChild(list);
+    if (folds) {
+      laneEl.appendChild(
+        button(expanded ? 'Show less' : `Show ${entries.length - limit} more`, {
+          cls: 'sl-small sl-fold',
+          icon: expanded ? 'chevron-up' : 'chevron-down',
+          onClick: () => {
+            if (expanded) this.expandedLanes.delete(lk);
+            else this.expandedLanes.add(lk);
+            laneEl.replaceWith(this.renderLane(lane, cat, cats, entries, path, noteDate, comp));
+          },
+        })
+      );
+    }
+
+    // Every lane takes new tasks. Several lines pasted at once become several tasks.
+    const inp = h('input', 'sl-add');
+    inp.type = 'text';
+    inp.placeholder = lane.id === 'todo' ? 'Add a task' : `Add to ${lane.label.toLowerCase()}`;
+    inp.dataset.cat = cat;
+    inp.dataset.lane = lane.id;
+    inp.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault();
+      const v = inp.value.replace(/\s*\n\s*/g, ' ').trim();
+      if (!v) return;
+      inp.value = '';
+      this.refocus = { path, cat, lane: lane.id };
+      this.addCard(path, cat, v, null, lane.char);
+    });
+    inp.addEventListener('paste', (e) => {
+      const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+      if (!/\n/.test(text.trim())) return;
+      const cards = parseTaskLines(text, lane.char);
+      if (!cards.length) return;
+      e.preventDefault();
+      this.refocus = { path, cat, lane: lane.id };
+      this.addCards(path, cat, cards);
+    });
+    laneEl.appendChild(inp);
 
     const clearMarks = () => {
       laneEl.classList.remove('sl-over');
@@ -1709,26 +1988,37 @@ class StudioloPlugin extends Plugin {
     card.dataset.idx = String(i);
     card.draggable = true;
 
-    const cb = h('input', 'sl-check');
-    cb.type = 'checkbox';
+    const cb = checkbox('sl-check', lane === 'done' ? 'Mark as not done' : 'Mark as done');
     cb.checked = lane === 'done';
-    cb.title = lane === 'done' ? 'Mark as not done' : 'Mark as done';
-    cb.addEventListener('click', (e) => e.stopPropagation());
     cb.addEventListener('change', () =>
       this.moveCard(path, i, key, { lane: cb.checked ? 'done' : 'todo', category: c.category, before: i })
     );
     card.appendChild(cb);
 
+    const body = h('div', 'sl-card-body');
     const text = h('div', 'sl-card-text');
     this.renderMd(c.text, text, path, comp);
-    card.appendChild(text);
+    body.appendChild(text);
+    if (c.subs.length) body.appendChild(this.renderSubs(c, i, key, path, comp));
+    card.appendChild(body);
 
+    if (c.subs.length) {
+      const done = c.subs.filter((s) => laneOf(s.status) === 'done').length;
+      card.appendChild(h('span', 'sl-sub-count', `${done}/${c.subs.length}`));
+    }
     if (c.since && noteDate) {
       const age = noteDate.diff(moment(c.since, DATE_FMT), 'days');
       if (age > 0) card.appendChild(ageBadge(age, `Open since ${c.since}`));
     }
 
-    card.appendChild(
+    const tools = h('div', 'sl-card-tools');
+    tools.append(
+      button(null, {
+        cls: 'sl-icon sl-card-copy',
+        icon: 'copy',
+        title: 'Copy text',
+        onClick: () => this.copy(cardText(c), 'the task'),
+      }),
       button(null, {
         cls: 'sl-icon sl-card-more',
         icon: 'more-horizontal',
@@ -1736,6 +2026,7 @@ class StudioloPlugin extends Plugin {
         onClick: (e) => this.cardMenu(e, path, i, c, cats),
       })
     );
+    card.appendChild(tools);
     card.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       this.cardMenu(e, path, i, c, cats);
@@ -1757,6 +2048,57 @@ class StudioloPlugin extends Plugin {
     return card;
   }
 
+  renderSubs(c, i, key, path, comp) {
+    const list = h('div', 'sl-subs');
+    c.subs.forEach((s, j) => {
+      const done = laneOf(s.status) === 'done';
+      const row = h('div', `sl-sub${done ? ' is-done' : ''}`);
+      const cb = checkbox('sl-check', done ? 'Mark as not done' : 'Mark as done');
+      cb.checked = done;
+      cb.addEventListener('change', () =>
+        this.editSub(path, i, key, j, s, (card, sub) => {
+          sub.status = cb.checked ? 'x' : ' ';
+          return true;
+        })
+      );
+      const t = h('div', 'sl-sub-text');
+      this.renderMd(s.text, t, path, comp);
+      const menu = (e) => this.subMenu(e, path, i, key, j, s);
+      row.append(cb, t, button(null, { cls: 'sl-icon sl-sub-more', icon: 'more-horizontal', title: 'Subtask actions', onClick: menu }));
+      row.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        menu(e);
+      });
+      list.appendChild(row);
+    });
+    return list;
+  }
+
+  subMenu(evt, path, i, key, j, s) {
+    const menu = new Menu();
+    menu.addItem((it) =>
+      it.setTitle('Edit...').onClick(() =>
+        new PromptModal(this.app, 'Edit subtask', s.text, (v) =>
+          this.editSub(path, i, key, j, s, (card, sub) => {
+            sub.text = v;
+            return true;
+          })
+        ).open()
+      )
+    );
+    menu.addItem((it) => it.setTitle('Copy text').onClick(() => this.copy(s.text, 'the subtask')));
+    menu.addItem((it) =>
+      it.setTitle('Delete').onClick(() =>
+        this.editSub(path, i, key, j, s, (card) => {
+          card.subs.splice(j, 1);
+          return true;
+        })
+      )
+    );
+    menu.showAtMouseEvent(evt);
+  }
+
   cardMenu(evt, path, i, c, cats) {
     const key = cardKey(c);
     const lane = laneOf(c.status);
@@ -1770,6 +2112,18 @@ class StudioloPlugin extends Plugin {
       );
     }
     menu.addSeparator();
+    menu.addItem((it) =>
+      it.setTitle('Add subtask...').onClick(() =>
+        new PromptModal(this.app, 'New subtask', '', (v) =>
+          this.editBoard(path, (b) => {
+            const x = this.checkCard(b, i, key);
+            if (!x) return false;
+            x.subs.push({ status: ' ', text: v });
+            return true;
+          })
+        ).open()
+      )
+    );
     menu.addItem((it) =>
       it.setTitle('Change category...').onClick(() =>
         this.categoryPicker(
@@ -1791,6 +2145,7 @@ class StudioloPlugin extends Plugin {
         ).open()
       )
     );
+    menu.addItem((it) => it.setTitle('Copy text').onClick(() => this.copy(cardText(c), 'the task')));
     menu.addSeparator();
     menu.addItem((it) => it.setTitle('Archive').onClick(() => this.setCardStatus(path, i, key, '-')));
     menu.addItem((it) =>
@@ -1807,6 +2162,14 @@ class StudioloPlugin extends Plugin {
 
   categoryMenu(evt, path, cat, entries, hasExtraLines) {
     const menu = new Menu();
+    const shown = entries.map((x) => x.c).filter((c) => isVisible(c.status));
+    if (shown.length) {
+      menu.addItem((it) =>
+        it.setTitle(`Copy tasks (${shown.length})`).onClick(() =>
+          this.copy(shown.map((c) => cardLines(Object.assign({}, c, { since: null })).join('\n')).join('\n'), 'the tasks')
+        )
+      );
+    }
     menu.addItem((it) =>
       it.setTitle('Rename...').onClick(() =>
         new PromptModal(this.app, 'Rename category', cat, (name) =>
@@ -1860,14 +2223,14 @@ class StudioloPlugin extends Plugin {
       root,
       sig: null,
       gen: 0,
-      refresh: async () => {
+      refresh: async (force) => {
         const gen = ++view.gen;
         const f = this.getFile(path);
-        const present = f ? noteSections(await this.app.vault.cachedRead(f)).map((s) => s.kind) : [];
+        const present = f ? noteSections(await this.readFile(f)).map((s) => s.kind) : [];
         if (gen !== view.gen) return;
         const missing = NOTE_KINDS.filter((k) => !present.includes(k.id));
         const sig = missing.map((k) => k.id).join();
-        if (sig === view.sig) return;
+        if (!force && sig === view.sig) return;
         view.sig = sig;
         draw(missing);
       },
@@ -1890,26 +2253,29 @@ class StudioloPlugin extends Plugin {
     this.watchNoteKinds(root, path, comp, (missing) => this.drawNotesBar(root, path, missing));
   }
 
+  /** Only the slots turned on in settings. With none left the bar is empty, and hidden. */
   drawNotesBar(root, path, missing) {
     root.replaceChildren();
-    root.appendChild(h('span', 'sl-notes-bar-label', 'Add a note'));
+    const slots = this.settings.noteSlots;
     const icons = { today: 'pencil', evening: 'sunset', next: 'forward' };
-    for (const k of missing) {
-      if (k.id === 'brainstorm') continue;
-      root.appendChild(button(k.title, { cls: 'sl-slot', icon: icons[k.id], onClick: () => this.addNote(path, k.id) }));
+    const buttons = missing
+      .filter((k) => k.id !== 'brainstorm' && slots[k.id])
+      .map((k) => button(k.title, { cls: 'sl-slot', icon: icons[k.id], onClick: () => this.addNote(path, k.id) }));
+    if (slots.other) {
+      buttons.push(
+        button('Other...', {
+          cls: 'sl-slot',
+          icon: 'plus',
+          onClick: () => new PromptModal(this.app, 'Note title', '', (title) => this.addNote(path, 'other', title)).open(),
+        })
+      );
     }
-    root.appendChild(
-      button('Other...', {
-        cls: 'sl-slot',
-        icon: 'plus',
-        onClick: () => new PromptModal(this.app, 'Note title', '', (title) => this.addNote(path, 'other', title)).open(),
-      })
-    );
+    if (buttons.length) root.append(h('span', 'sl-notes-bar-label', 'Add a note'), ...buttons);
   }
 
   drawPlanBar(root, path, missing) {
     root.replaceChildren();
-    if (!missing.some((k) => k.id === 'brainstorm')) return;
+    if (!this.settings.noteSlots.brainstorm || !missing.some((k) => k.id === 'brainstorm')) return;
     root.appendChild(
       button('Brainstorm first', {
         cls: 'sl-slot',
@@ -1946,7 +2312,7 @@ class StudioloPlugin extends Plugin {
   async removeNote(path, type, title) {
     const file = this.getFile(path);
     if (!file) return false;
-    const lines = (await this.app.vault.cachedRead(file)).split('\n');
+    const lines = (await this.readFile(file)).split('\n');
     const sec = findCallout(lines, type, title);
     if (!sec) {
       new Notice(`Couldn't find "${title}" in this page. It may have been changed or removed already.`);
@@ -1954,7 +2320,7 @@ class StudioloPlugin extends Plugin {
     }
     const remove = async () => {
       let ok = false;
-      await this.app.vault.process(file, (content) => {
+      await this.process(file, (content) => {
         const fresh = findCallout(content.split('\n'), type, title);
         if (!fresh) return content;
         ok = true;
@@ -1977,21 +2343,46 @@ class StudioloPlugin extends Plugin {
 
   // live blocks: left behind, from previous days
 
-  /** One section with its own title holding both lists; hidden entirely while both are empty. */
+  /**
+   * One section with its own title holding both lists, the notes left for this day first. It is
+   * hidden while both are empty. Clicking the title minimizes it to a line of counts.
+   */
   renderCatchup(el, ctx) {
     const section = h('div', 'sl-section sl-catchup');
-    section.appendChild(h('div', 'sl-section-title', 'Catch up'));
+    section.setCssProps(this.laneColorProps());
+    const title = h('div', 'sl-section-title sl-catchup-title');
+    const toggle = button(null, { cls: 'sl-icon', icon: 'chevron-down', title: 'Minimize or expand' });
+    const summary = h('span', 'sl-catchup-summary');
+    title.append(toggle, h('span', 'sl-catchup-label', 'Catch up'), summary);
+    section.appendChild(title);
     el.appendChild(section);
-    const empty = {};
-    const onDraw = (kind, n) => {
-      empty[kind] = n === 0;
-      section.classList.toggle('sl-hidden', empty.carryover !== false && empty.previous !== false);
+
+    const found = { carryover: [], previous: [] };
+    const update = () => {
+      const min = this.isMinimized('catchup');
+      section.classList.toggle('is-minimized', min);
+      setIcon(toggle.firstChild, min ? 'chevron-right' : 'chevron-down');
+      const notes = found.previous.length;
+      summary.replaceChildren(
+        countPills(laneCounts(found.carryover.map((x) => x.card)), [[notes, notes === 1 ? 'note' : 'notes']])
+      );
+      section.classList.toggle('sl-hidden', !found.carryover.length && !found.previous.length);
     };
-    this.renderLive(section, ctx, 'carryover', onDraw);
+    title.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.setMinimized('catchup', !this.isMinimized('catchup'));
+      update();
+    });
+    const onDraw = (kind, items) => {
+      found[kind] = items;
+      update();
+    };
     this.renderLive(section, ctx, 'previous', onDraw);
+    this.renderLive(section, ctx, 'carryover', onDraw);
+    update();
   }
 
-  /** `onDraw(kind, itemCount)` is called after every redraw. */
+  /** `onDraw(kind, items)` is called after every redraw. */
   renderLive(el, ctx, kind, onDraw) {
     const path = ctx.sourcePath;
     const date = this.dateOfPath(path);
@@ -2011,14 +2402,17 @@ class StudioloPlugin extends Plugin {
       dc: null,
       busy: false,
       gen: 0,
+      selected: new Set(),
       refresh: async (force) => {
         // Refreshes can overlap (vault event + own action). Only the latest one may draw,
         // or an older scan could paint items that were already handled.
         const gen = ++view.gen;
-        const items = kind === 'carryover' ? await this.collectLeftBehind(date) : await this.collectPending(date);
+        const on = kind === 'carryover' ? this.settings.catchupTasks : this.settings.catchupNotes;
+        let items = [];
+        if (on) items = kind === 'carryover' ? await this.collectLeftBehind(date) : await this.collectPending(date);
         if (gen !== view.gen) return;
         const sig = JSON.stringify(
-          items.map((x) => [x.path, x.idx != null ? x.idx : x.line, x.raw || cardLine(x.card), x.card ? x.card.category : ''])
+          items.map((x) => [x.path, x.idx != null ? x.idx : x.line, x.raw || cardLines(x.card).join('\n'), x.card ? x.card.category : ''])
         );
         if (!force && sig === view.sig) return;
         view.sig = sig;
@@ -2027,7 +2421,7 @@ class StudioloPlugin extends Plugin {
         if (kind === 'carryover') this.drawCarryover(root, items, path, date, view);
         else this.drawPrevious(root, items, path, date, view);
         root.classList.toggle('is-empty', !items.length);
-        if (onDraw) onDraw(kind, items.length);
+        if (onDraw) onDraw(kind, items);
       },
     };
     this.liveViews.add(view);
@@ -2049,6 +2443,37 @@ class StudioloPlugin extends Plugin {
     }
   }
 
+  /** Runs `fn` on each item of `list` in turn, as one live action, and clears the selection. */
+  runEach(view, list, fn) {
+    return this.runLive(view, async () => {
+      view.selected.clear();
+      for (const it of list) await fn(it);
+    });
+  }
+
+  /** The head of a live block: a select-all box, a description, and the actions for the selection. */
+  liveHead(root, sel, items, text, actions) {
+    const head = h('div', 'sl-live-head');
+    const acts = h('div', 'sl-actions');
+    head.append(sel.box(items, 'Select all'), h('span', 'sl-muted', text), h('span', 'sl-spacer'), acts);
+    root.appendChild(head);
+    sel.onChange = (chosen) => {
+      acts.replaceChildren(...actions(chosen));
+      if (chosen.length) {
+        acts.appendChild(
+          button('Clear', {
+            cls: 'sl-small',
+            title: 'Clear the selection',
+            onClick: () => {
+              sel.clear();
+              sel.sync();
+            },
+          })
+        );
+      }
+    };
+  }
+
   drawCarryover(root, items, path, date, view) {
     root.replaceChildren();
     if (!items.length) {
@@ -2057,22 +2482,27 @@ class StudioloPlugin extends Plugin {
     }
     const isToday = date.isSame(moment(), 'day');
     const here = isToday ? 'today' : 'this day';
+    const sel = new Selection(view, items, (it) => `${it.path}|${it.idx}|${it.key}`, () => {});
+    const carry = (it) => this.carryTo(path, it);
+    const mark = (ch) => (it) => this.setCardStatus(it.path, it.idx, it.key, ch);
 
-    const head = h('div', 'sl-live-head');
-    head.appendChild(
-      h('span', 'sl-muted', `${items.length} unfinished task${items.length === 1 ? '' : 's'} from previous days, oldest first`)
+    this.liveHead(
+      root,
+      sel,
+      items,
+      `${items.length} unfinished task${items.length === 1 ? '' : 's'} from previous days, oldest first`,
+      (chosen) => {
+        const n = chosen.length;
+        if (!n) {
+          return [button(`Move all to ${here}`, { cls: 'sl-small mod-cta', onClick: () => this.runEach(view, items, carry) })];
+        }
+        return [
+          button(`Move ${n} to ${here}`, { cls: 'sl-small mod-cta', onClick: () => this.runEach(view, chosen, carry) }),
+          button(`Done (${n})`, { cls: 'sl-small', title: 'They were done that day', onClick: () => this.runEach(view, chosen, mark('x')) }),
+          button(`Archive (${n})`, { cls: 'sl-small', title: 'Stop tracking them', onClick: () => this.runEach(view, chosen, mark('-')) }),
+        ];
+      }
     );
-    head.appendChild(h('span', 'sl-spacer'));
-    head.appendChild(
-      button(`Move all to ${here}`, {
-        cls: 'sl-small mod-cta',
-        onClick: () =>
-          this.runLive(view, async () => {
-            for (const it of items) await this.carryTo(path, it);
-          }),
-      })
-    );
-    root.appendChild(head);
 
     const groups = new Map();
     for (const it of items) {
@@ -2086,18 +2516,43 @@ class StudioloPlugin extends Plugin {
     for (const [cat, list] of sorted) {
       const g = h('div', 'sl-group');
       g.setCssProps({ '--sl-cat': catColor(cat) });
+      const mkey = `catchup-category:${cat}`;
+      g.classList.toggle('is-minimized', this.isMinimized(mkey));
       const gh = h('div', 'sl-group-head');
-      gh.append(h('span', 'sl-dot'), h('span', 'sl-cat-name', cat), h('span', 'sl-muted', String(list.length)));
+      const tg = button(null, {
+        cls: 'sl-icon',
+        icon: this.isMinimized(mkey) ? 'chevron-right' : 'chevron-down',
+        title: 'Minimize or expand',
+        onClick: () => {
+          const min = !this.isMinimized(mkey);
+          this.setMinimized(mkey, min);
+          g.classList.toggle('is-minimized', min);
+          setIcon(tg.firstChild, min ? 'chevron-right' : 'chevron-down');
+        },
+      });
+      gh.append(
+        tg,
+        sel.box(list, `Select all in ${cat}`),
+        h('span', 'sl-dot'),
+        h('span', 'sl-cat-name', cat),
+        countPills(laneCounts(list.map((x) => x.card)))
+      );
       g.appendChild(gh);
 
+      const body = h('div', 'sl-group-list');
       list.sort((a, b) => b.age - a.age);
       for (const it of list) {
         const row = h('div', `sl-item sl-urgency-row-${urgencyLevel(it.age)}`);
-        row.appendChild(ageBadge(it.age, `Open since ${it.origin}`));
+        row.append(sel.box([it], 'Select'), ageBadge(it.age, `Open since ${it.origin}`));
         const t = h('div', 'sl-item-text');
         this.renderMd(it.card.text, t, path, view.dc);
         if (laneOf(it.card.status) === 'doing') t.prepend(h('span', 'sl-tag', 'doing'));
         row.appendChild(t);
+        const subs = it.card.subs || [];
+        if (subs.length) {
+          const done = subs.filter((s) => laneOf(s.status) === 'done').length;
+          row.appendChild(h('span', 'sl-sub-count', `${done}/${subs.length}`));
+        }
 
         const src = h('a', 'sl-src', it.date.format('ddd D MMM'));
         src.href = '#';
@@ -2113,24 +2568,26 @@ class StudioloPlugin extends Plugin {
           button(isToday ? 'Move to today' : 'Move here', {
             cls: 'sl-small',
             title: `Move it to ${here}'s board`,
-            onClick: () => this.runLive(view, () => this.carryTo(path, it)),
+            onClick: () => this.runLive(view, () => carry(it)),
           }),
           button('Done', {
             cls: 'sl-small',
             title: 'It was done that day',
-            onClick: () => this.runLive(view, () => this.setCardStatus(it.path, it.idx, it.key, 'x')),
+            onClick: () => this.runLive(view, () => mark('x')(it)),
           }),
           button('Archive', {
             cls: 'sl-small',
             title: 'Stop tracking it. It stays in the old page as archived.',
-            onClick: () => this.runLive(view, () => this.setCardStatus(it.path, it.idx, it.key, '-')),
+            onClick: () => this.runLive(view, () => mark('-')(it)),
           })
         );
         row.appendChild(acts);
-        g.appendChild(row);
+        body.appendChild(row);
       }
+      g.appendChild(body);
       root.appendChild(g);
     }
+    sel.sync();
   }
 
   drawPrevious(root, items, path, date, view) {
@@ -2139,21 +2596,29 @@ class StudioloPlugin extends Plugin {
       root.appendChild(h('div', 'sl-empty sl-ok', 'Nothing pending from previous days.'));
       return;
     }
-    const head = h('div', 'sl-live-head');
-    head.appendChild(
-      h('span', 'sl-muted', `${items.length} note${items.length === 1 ? '' : 's'} you left for the next days`)
+    const sel = new Selection(view, items, (it) => `${it.path}|${it.line}|${it.raw}`, () => {});
+    const toNotes = (it) => this.pendingToNotes(path, it);
+    const dismiss = (it) => this.resolvePending(it);
+    const toTasks = async (e, list) => {
+      const opts = await this.boardCategories(path);
+      this.categoryPicker(e, opts, (cat) => this.runEach(view, list, (it) => this.pendingToTask(path, it, cat)));
+    };
+
+    this.liveHead(
+      root,
+      sel,
+      items,
+      `${items.length} note${items.length === 1 ? '' : 's'} you left for the next days`,
+      (chosen) => {
+        const n = chosen.length;
+        if (!n) return [button('Mark all as read', { cls: 'sl-small', onClick: () => this.runEach(view, items, dismiss) })];
+        return [
+          button(`Add ${n} to notes`, { cls: 'sl-small', onClick: () => this.runEach(view, chosen, toNotes) }),
+          button(`Make ${n} task${n === 1 ? '' : 's'}`, { cls: 'sl-small', onClick: (e) => toTasks(e, chosen) }),
+          button(`Dismiss (${n})`, { cls: 'sl-small', onClick: () => this.runEach(view, chosen, dismiss) }),
+        ];
+      }
     );
-    head.appendChild(h('span', 'sl-spacer'));
-    head.appendChild(
-      button('Mark all as read', {
-        cls: 'sl-small',
-        onClick: () =>
-          this.runLive(view, async () => {
-            for (const it of items) await this.resolvePending(it);
-          }),
-      })
-    );
-    root.appendChild(head);
 
     const groups = new Map();
     for (const it of items) {
@@ -2169,11 +2634,12 @@ class StudioloPlugin extends Plugin {
         e.preventDefault();
         this.openPath(p);
       });
-      gh.appendChild(link);
+      gh.append(sel.box(list, 'Select all from that day'), link);
       g.appendChild(gh);
 
       for (const it of list) {
         const row = h('div', 'sl-item');
+        row.appendChild(sel.box([it], 'Select'));
         const t = h('div', 'sl-item-text');
         this.renderMd(it.text, t, path, view.dc);
         row.appendChild(t);
@@ -2182,20 +2648,17 @@ class StudioloPlugin extends Plugin {
           button('Add to notes', {
             cls: 'sl-small',
             title: 'Copy it into "Notes for today"',
-            onClick: () => this.runLive(view, () => this.pendingToNotes(path, it)),
+            onClick: () => this.runLive(view, () => toNotes(it)),
           }),
           button('Make task', {
             cls: 'sl-small',
             title: 'Turn it into a task on the board',
-            onClick: async (e) => {
-              const opts = await this.boardCategories(path);
-              this.categoryPicker(e, opts, (cat) => this.runLive(view, () => this.pendingToTask(path, it, cat)));
-            },
+            onClick: (e) => toTasks(e, [it]),
           }),
           button('Dismiss', {
             cls: 'sl-small',
             title: 'Mark it as read and hide it',
-            onClick: () => this.runLive(view, () => this.resolvePending(it)),
+            onClick: () => this.runLive(view, () => dismiss(it)),
           })
         );
         row.appendChild(acts);
@@ -2203,6 +2666,7 @@ class StudioloPlugin extends Plugin {
       }
       root.appendChild(g);
     }
+    sel.sync();
   }
 }
 
@@ -2224,6 +2688,18 @@ class StudioloSettingTab extends PluginSettingTab {
       const n = Math.round(Number(v));
       return Number.isFinite(n) && n > 0 ? n : fallback;
     };
+    // A toggle for a setting that changes what open pages show.
+    const toggle = (name, desc, get, set) =>
+      new Setting(containerEl)
+        .setName(name)
+        .setDesc(desc)
+        .addToggle((t) =>
+          t.setValue(get()).onChange(async (v) => {
+            set(v);
+            p.refreshViews();
+            await save();
+          })
+        );
 
     new Setting(containerEl).setName('Daily pages').setHeading();
 
@@ -2271,6 +2747,13 @@ class StudioloSettingTab extends PluginSettingTab {
         })
       );
 
+    toggle(
+      'Show the day navigation',
+      'The links to the previous and next day at the top of each page.',
+      () => p.settings.showNav,
+      (v) => (p.settings.showNav = v)
+    );
+
     new Setting(containerEl)
       .setName('Categories')
       .setDesc('Suggested task categories, comma separated. You can always add new ones from the board.')
@@ -2284,7 +2767,43 @@ class StudioloSettingTab extends PluginSettingTab {
         })
       );
 
+    new Setting(containerEl).setName('Catch up').setHeading();
+
+    toggle(
+      'Notes left for the next days',
+      'Bullets written under "Notes for next days" on earlier pages. Shown first.',
+      () => p.settings.catchupNotes,
+      (v) => (p.settings.catchupNotes = v)
+    );
+    toggle(
+      'Unfinished tasks from earlier days',
+      'Tasks still in To do or Doing on earlier pages.',
+      () => p.settings.catchupTasks,
+      (v) => (p.settings.catchupTasks = v)
+    );
+
+    new Setting(containerEl).setName('Note sections').setHeading();
+    containerEl.appendChild(
+      h('div', 'setting-item-description', 'Buttons a page offers for adding note sections. A section already on a page is always shown.')
+    );
+    const slotNames = { brainstorm: 'Brainstorm', today: 'Notes for today', evening: 'End of day', next: 'Notes for next days', other: 'Other, with a title of your choice' };
+    for (const [id, name] of Object.entries(slotNames)) {
+      toggle(name, '', () => p.settings.noteSlots[id], (v) => (p.settings.noteSlots[id] = v));
+    }
+
     new Setting(containerEl).setName('Board').setHeading();
+
+    new Setting(containerEl)
+      .setName('Cards per lane before folding')
+      .setDesc('Longer lanes show this many cards and a button for the rest. 0 always shows every card.')
+      .addText((t) =>
+        t.setValue(String(p.settings.laneLimit)).onChange(async (v) => {
+          const n = Math.round(Number(v));
+          p.settings.laneLimit = Number.isFinite(n) && n >= 0 ? n : DEFAULT_SETTINGS.laneLimit;
+          p.refreshViews();
+          await save();
+        })
+      );
 
     // The picker needs a hex value, so a lane on its theme color shows that color resolved.
     const themeHex = (lane) => {
@@ -2321,6 +2840,13 @@ class StudioloSettingTab extends PluginSettingTab {
     }
 
     new Setting(containerEl).setName('Timer').setHeading();
+
+    toggle(
+      'Show the timer',
+      'When off, pages hide the timer. Its commands and the status bar keep working.',
+      () => p.settings.showTimer,
+      (v) => (p.settings.showTimer = v)
+    );
 
     const minutes = (name, key, fallback) =>
       new Setting(containerEl).setName(name).addText((t) =>
@@ -2367,6 +2893,11 @@ module.exports = StudioloPlugin;
 module.exports.default = StudioloPlugin;
 module.exports._test = {
   laneOf,
+  parseTaskLines,
+  matchCategory,
+  diffRange,
+  laneCounts,
+  cardText,
   laneChar,
   parseBoard,
   serializeBoard,

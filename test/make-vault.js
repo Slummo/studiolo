@@ -40,7 +40,7 @@ const seed = (daysAgo, board, nextDays) => {
 };
 const d8 = moment().subtract(8, 'days').format('YYYY-MM-DD');
 seed(8, '## Study\n- [ ] Read chapter 3\n- [x] Watch lecture 2', '- Buy a new notebook');
-seed(3, '## Work\n- [/] Write the quarterly report\n- [ ] Reply to [[Project X]] email\n- [x] Standup', '- Ask about the deadline\n- [x] Already handled');
+seed(3, '## Work\n- [/] Write the quarterly report\n  - [x] Outline\n  - [ ] Charts\n- [ ] Reply to [[Project X]] email\n- [x] Standup', '- Ask about the deadline\n- [x] Already handled');
 // A page laid out with headings instead of callouts, as a hand-made template might do.
 const old = moment().startOf('day').subtract(5, 'days');
 const oldFile = path.join(journal, `${old.format('YYYY-MM-DD')}.md`);
