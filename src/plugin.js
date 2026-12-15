@@ -25,6 +25,10 @@ const moment = obsidian.moment;
 
 const DATE_FMT = 'YYYY-MM-DD';
 
+// After an edit, how long the view is held in place, and by which block: the first one in view.
+const HOLD_SCROLL_MS = 1000;
+const SCROLL_ANCHORS = ['.sl-timer', '.sl-catchup', '.sl-board', '.sl-notes-bar'];
+
 const BLOCK = {
   nav: 'studiolo-nav',
   timer: 'studiolo-timer',
@@ -659,6 +663,8 @@ class Selection {
       const n = list.filter((it) => this.set.has(this.idOf(it))).length;
       cb.checked = n > 0 && n === list.length;
       cb.indeterminate = n > 0 && n < list.length;
+      const row = cb.closest('.sl-item');
+      if (row) row.classList.toggle('is-selected', cb.checked);
     }
     this.onChange(this.chosen());
   }
@@ -1005,10 +1011,12 @@ class StudioloPlugin extends Plugin {
   }
 
   onunload() {
+    for (const hold of this.scrollHolds.values()) hold.stop();
     if (this.refreshTimer) window.clearTimeout(this.refreshTimer);
   }
 
   initState() {
+    this.scrollHolds = new Map(); // scroller -> the position holdScroll() keeps it at
     this.liveViews = new Set();
     this.timerViews = new Set();
     this.boardViews = new Set();
@@ -1221,15 +1229,90 @@ class StudioloPlugin extends Plugin {
     const next = fn(old);
     if (next !== old) {
       const d = diffRange(old, next);
-      ed.replaceRange(d.text, ed.offsetToPos(d.from), ed.offsetToPos(d.to));
+      // replaceRange() also scrolls to the text cursor, which is often up by the page title. Going
+      // through CodeMirror makes the same edit without that. `cm` isn't in the public API.
+      if (ed.cm && ed.cm.dispatch) ed.cm.dispatch({ changes: { from: d.from, to: d.to, insert: d.text } });
+      else ed.replaceRange(d.text, ed.offsetToPos(d.from), ed.offsetToPos(d.to));
     }
     return next;
+  }
+
+  /**
+   * Keeps what is on screen in place while the blocks of `path` are redrawn. Any change to the
+   * board makes Obsidian replace the whole block, and the editor then scrolls by up to its height.
+   * For a moment, the topmost Studiolo block in view is put back where it was after each frame.
+   * If the editor has scrolled so far that the block is gone, the old scroll position comes first.
+   * Scrolling, clicking or typing in the note ends it.
+   */
+  holdScroll(path) {
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const v = leaf.view;
+      if (!(v instanceof MarkdownView) || !v.file || v.file.path !== path || !v.contentEl) return;
+      const scroller = v.contentEl.querySelector(v.getMode() === 'source' ? '.cm-scroller' : '.markdown-preview-view');
+      if (!scroller) return;
+      const until = Date.now() + HOLD_SCROLL_MS;
+      const active = this.scrollHolds.get(scroller);
+      // Several edits in a row: keep the first position, the current one may be mid-jump.
+      if (active) {
+        active.until = until;
+        return;
+      }
+      const area = scroller.getBoundingClientRect();
+      const cls = SCROLL_ANCHORS.find((c) => {
+        const el = scroller.querySelector(c);
+        const box = el && el.getBoundingClientRect();
+        return box && box.height > 0 && box.bottom > area.top && box.top < area.bottom;
+      });
+      if (!cls) return;
+
+      const win = scroller.ownerDocument.defaultView;
+      const hold = { until, scrollTop: scroller.scrollTop, top: scroller.querySelector(cls).getBoundingClientRect().top };
+      this.scrollHolds.set(scroller, hold);
+      scroller.classList.add('sl-hold-scroll');
+      const events = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
+      const onInput = (e) => {
+        const adding = e.type === 'keydown' && e.target && e.target.closest && e.target.closest('input.sl-add');
+        if (!adding) stop();
+      };
+      const stop = () => {
+        this.scrollHolds.delete(scroller);
+        scroller.classList.remove('sl-hold-scroll');
+        for (const ev of events) win.removeEventListener(ev, onInput, true);
+      };
+      hold.stop = stop;
+      for (const ev of events) win.addEventListener(ev, onInput, { capture: true, passive: true });
+
+      const step = () => {
+        if (this.scrollHolds.get(scroller) !== hold) return;
+        if (Date.now() > hold.until || !scroller.isConnected) {
+          stop();
+          return;
+        }
+        const el = scroller.querySelector(cls);
+        if (el && el.offsetParent) {
+          const off = el.getBoundingClientRect().top - hold.top;
+          if (Math.abs(off) >= 1) scroller.scrollTop += off;
+          // The "Add" box being typed in moves down as its lane grows: follow it.
+          const inp = scroller.ownerDocument.activeElement;
+          if (inp && inp.matches('input.sl-add') && scroller.contains(inp)) {
+            inp.scrollIntoView({ block: 'nearest' });
+            hold.top = el.getBoundingClientRect().top;
+          }
+          hold.scrollTop = scroller.scrollTop;
+        } else {
+          scroller.scrollTop = hold.scrollTop;
+        }
+        win.requestAnimationFrame(step);
+      };
+      win.requestAnimationFrame(step);
+    });
   }
 
   /** Runs `fn(board)` on the board block of `path`. `fn` returns false to abort. */
   async editBoard(path, fn) {
     const file = this.getFile(path);
     if (!file) return false;
+    this.holdScroll(path);
     let ok = true;
     let missing = false;
     await this.process(file, (content) => {
@@ -1849,7 +1932,7 @@ class StudioloPlugin extends Plugin {
       const inp = Array.from(root.querySelectorAll('input.sl-add')).find(
         (i) => i.dataset.cat === cat && i.dataset.lane === (lane || 'todo')
       );
-      if (inp) window.setTimeout(() => inp.focus(), 0);
+      if (inp) window.setTimeout(() => inp.focus({ preventScroll: true }), 0);
     }
   }
 
@@ -2397,6 +2480,7 @@ class StudioloPlugin extends Plugin {
     }
     const view = {
       root,
+      path,
       date,
       sig: null,
       dc: null,
@@ -2433,12 +2517,14 @@ class StudioloPlugin extends Plugin {
   async runLive(view, fn) {
     if (view.busy) return;
     view.busy = true;
+    this.holdScroll(view.path);
     view.root.classList.add('is-busy');
     try {
       await fn();
     } finally {
       view.busy = false;
       view.root.classList.remove('is-busy');
+      this.holdScroll(view.path);
       this.refreshLive(true);
     }
   }
@@ -2451,18 +2537,24 @@ class StudioloPlugin extends Plugin {
     });
   }
 
-  /** The head of a live block: a select-all box, a description, and the actions for the selection. */
+  /**
+   * The head of a live block: a select-all box, then `text` or how many are selected, and right
+   * after it the actions that apply to all of them.
+   */
   liveHead(root, sel, items, text, actions) {
     const head = h('div', 'sl-live-head');
     const acts = h('div', 'sl-actions');
-    head.append(sel.box(items, 'Select all'), h('span', 'sl-muted', text), h('span', 'sl-spacer'), acts);
+    const label = h('span', 'sl-live-label');
+    head.append(sel.box(items, 'Select all'), label, acts);
     root.appendChild(head);
     sel.onChange = (chosen) => {
+      label.textContent = chosen.length ? `${chosen.length} selected` : text;
+      head.classList.toggle('has-selection', chosen.length > 0);
       acts.replaceChildren(...actions(chosen));
       if (chosen.length) {
         acts.appendChild(
           button('Clear', {
-            cls: 'sl-small',
+            cls: 'sl-small sl-quiet',
             title: 'Clear the selection',
             onClick: () => {
               sel.clear();
@@ -2490,16 +2582,15 @@ class StudioloPlugin extends Plugin {
       root,
       sel,
       items,
-      `${items.length} unfinished task${items.length === 1 ? '' : 's'} from previous days, oldest first`,
+      `${items.length} unfinished task${items.length === 1 ? '' : 's'} from previous days`,
       (chosen) => {
-        const n = chosen.length;
-        if (!n) {
-          return [button(`Move all to ${here}`, { cls: 'sl-small mod-cta', onClick: () => this.runEach(view, items, carry) })];
+        if (!chosen.length) {
+          return [button(`Move all to ${here}`, { cls: 'sl-small', onClick: () => this.runEach(view, items, carry) })];
         }
         return [
-          button(`Move ${n} to ${here}`, { cls: 'sl-small mod-cta', onClick: () => this.runEach(view, chosen, carry) }),
-          button(`Done (${n})`, { cls: 'sl-small', title: 'They were done that day', onClick: () => this.runEach(view, chosen, mark('x')) }),
-          button(`Archive (${n})`, { cls: 'sl-small', title: 'Stop tracking them', onClick: () => this.runEach(view, chosen, mark('-')) }),
+          button(`Move to ${here}`, { cls: 'sl-small mod-cta', onClick: () => this.runEach(view, chosen, carry) }),
+          button('Done', { cls: 'sl-small', title: 'They were done that day', onClick: () => this.runEach(view, chosen, mark('x')) }),
+          button('Archive', { cls: 'sl-small', title: 'Stop tracking them', onClick: () => this.runEach(view, chosen, mark('-')) }),
         ];
       }
     );
@@ -2531,8 +2622,8 @@ class StudioloPlugin extends Plugin {
         },
       });
       gh.append(
-        tg,
         sel.box(list, `Select all in ${cat}`),
+        tg,
         h('span', 'sl-dot'),
         h('span', 'sl-cat-name', cat),
         countPills(laneCounts(list.map((x) => x.card)))
@@ -2542,7 +2633,7 @@ class StudioloPlugin extends Plugin {
       const body = h('div', 'sl-group-list');
       list.sort((a, b) => b.age - a.age);
       for (const it of list) {
-        const row = h('div', `sl-item sl-urgency-row-${urgencyLevel(it.age)}`);
+        const row = h('div', 'sl-item');
         row.append(sel.box([it], 'Select'), ageBadge(it.age, `Open since ${it.origin}`));
         const t = h('div', 'sl-item-text');
         this.renderMd(it.card.text, t, path, view.dc);
@@ -2565,19 +2656,22 @@ class StudioloPlugin extends Plugin {
 
         const acts = h('div', 'sl-actions');
         acts.append(
-          button(isToday ? 'Move to today' : 'Move here', {
-            cls: 'sl-small',
-            title: `Move it to ${here}'s board`,
+          button(null, {
+            cls: 'sl-icon',
+            icon: 'arrow-right',
+            title: `Move to ${here}`,
             onClick: () => this.runLive(view, () => carry(it)),
           }),
-          button('Done', {
-            cls: 'sl-small',
-            title: 'It was done that day',
+          button(null, {
+            cls: 'sl-icon',
+            icon: 'check',
+            title: 'Done that day',
             onClick: () => this.runLive(view, () => mark('x')(it)),
           }),
-          button('Archive', {
-            cls: 'sl-small',
-            title: 'Stop tracking it. It stays in the old page as archived.',
+          button(null, {
+            cls: 'sl-icon',
+            icon: 'archive',
+            title: 'Archive: stop tracking it, it stays in the old page',
             onClick: () => this.runLive(view, () => mark('-')(it)),
           })
         );
@@ -2613,9 +2707,9 @@ class StudioloPlugin extends Plugin {
         const n = chosen.length;
         if (!n) return [button('Mark all as read', { cls: 'sl-small', onClick: () => this.runEach(view, items, dismiss) })];
         return [
-          button(`Add ${n} to notes`, { cls: 'sl-small', onClick: () => this.runEach(view, chosen, toNotes) }),
-          button(`Make ${n} task${n === 1 ? '' : 's'}`, { cls: 'sl-small', onClick: (e) => toTasks(e, chosen) }),
-          button(`Dismiss (${n})`, { cls: 'sl-small', onClick: () => this.runEach(view, chosen, dismiss) }),
+          button('Add to notes', { cls: 'sl-small mod-cta', onClick: () => this.runEach(view, chosen, toNotes) }),
+          button(n === 1 ? 'Make task' : 'Make tasks', { cls: 'sl-small', onClick: (e) => toTasks(e, chosen) }),
+          button('Dismiss', { cls: 'sl-small', onClick: () => this.runEach(view, chosen, dismiss) }),
         ];
       }
     );
@@ -2637,6 +2731,7 @@ class StudioloPlugin extends Plugin {
       gh.append(sel.box(list, 'Select all from that day'), link);
       g.appendChild(gh);
 
+      const body = h('div', 'sl-group-list');
       for (const it of list) {
         const row = h('div', 'sl-item');
         row.appendChild(sel.box([it], 'Select'));
@@ -2645,25 +2740,29 @@ class StudioloPlugin extends Plugin {
         row.appendChild(t);
         const acts = h('div', 'sl-actions');
         acts.append(
-          button('Add to notes', {
-            cls: 'sl-small',
-            title: 'Copy it into "Notes for today"',
+          button(null, {
+            cls: 'sl-icon',
+            icon: 'file-plus',
+            title: 'Add to "Notes for today"',
             onClick: () => this.runLive(view, () => toNotes(it)),
           }),
-          button('Make task', {
-            cls: 'sl-small',
-            title: 'Turn it into a task on the board',
+          button(null, {
+            cls: 'sl-icon',
+            icon: 'list-plus',
+            title: 'Make it a task on the board',
             onClick: (e) => toTasks(e, [it]),
           }),
-          button('Dismiss', {
-            cls: 'sl-small',
-            title: 'Mark it as read and hide it',
+          button(null, {
+            cls: 'sl-icon',
+            icon: 'x',
+            title: 'Dismiss: mark it as read',
             onClick: () => this.runLive(view, () => dismiss(it)),
           })
         );
         row.appendChild(acts);
-        g.appendChild(row);
+        body.appendChild(row);
       }
+      g.appendChild(body);
       root.appendChild(g);
     }
     sel.sync();

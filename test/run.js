@@ -388,11 +388,11 @@ async function test(name, fn) {
     assert.ok(el.querySelector('.sl-urgency-3'), 'age 5 badge is red');
 
     const rowOf = (txt) => [...el.querySelectorAll('.sl-item')].find((r) => r.textContent.includes(txt));
-    fire([...rowOf('Old chapter').querySelectorAll('button')].find((b) => b.textContent === 'Move to today'), 'click');
+    fire(rowOf('Old chapter').querySelector('button[aria-label^="Move to today"]'), 'click');
     await tick(); await tick(); await tick();
-    fire([...rowOf('Drop me').querySelectorAll('button')].find((b) => b.textContent === 'Archive'), 'click');
+    fire(rowOf('Drop me').querySelector('button[aria-label^="Archive"]'), 'click');
     await tick(); await tick(); await tick();
-    fire([...rowOf('Exercise').querySelectorAll('button')].find((b) => b.textContent === 'Done'), 'click');
+    fire(rowOf('Exercise').querySelector('button[aria-label^="Done that day"]'), 'click');
     await tick(); await tick(); await tick();
 
     const todayBody = T.getBlockBody(app.vault.files.get(todayPath), T.BLOCK.board);
@@ -435,19 +435,19 @@ async function test(name, fn) {
     await tick(); await tick();
     const rowOf = (txt) => [...el.querySelectorAll('.sl-item')].find((r) => r.textContent.includes(txt));
 
-    fire([...rowOf('remember the book').querySelectorAll('button')].find((b) => b.textContent === 'Add to notes'), 'click');
+    fire(rowOf('remember the book').querySelector('button[aria-label^="Add to"]'), 'click');
     await tick(); await tick(); await tick();
     // today's page had no "Notes for today" yet: it is created in place
     assert.ok(app.vault.files.get(todayPath).includes('```studiolo-notes\n```\n\n> [!studiolo-note] Notes for today\n> - remember the book\n'));
     assert.ok(app.vault.files.get(p3).includes('- [x] remember the book'));
 
-    fire([...rowOf('review PR').querySelectorAll('button')].find((b) => b.textContent === 'Make task'), 'click');
+    fire(rowOf('review PR').querySelector('button[aria-label^="Make it a task"]'), 'click');
     await tick(); await tick();
     lastMenu.click('Work');
     await tick(); await tick(); await tick();
     assert.ok(T.getBlockBody(app.vault.files.get(todayPath), T.BLOCK.board).includes('## Work\n- [ ] review PR #12'));
 
-    fire([...rowOf('call Marco').querySelectorAll('button')].find((b) => b.textContent === 'Dismiss'), 'click');
+    fire(rowOf('call Marco').querySelector('button[aria-label^="Dismiss"]'), 'click');
     await tick(); await tick(); await tick();
     assert.deepStrictEqual(await p.collectPending(today), []);
     assert.ok(el.textContent.includes('Nothing pending'));
@@ -839,6 +839,13 @@ async function test(name, fn) {
     await p.addCard(todayPath, 'Work', 'Added', null);
     assert.strictEqual(T.getBlockBody(buf, T.BLOCK.board), '## Work\n- [ ] Typed\n- [ ] Added');
     assert.strictEqual(app.vault.files.get(todayPath), disk, 'the file on disk is left to the editor to save');
+
+    // with CodeMirror at hand the edit goes through it, without scrolling to the cursor
+    let spec = null;
+    view.editor.cm = { dispatch: (t) => { spec = t; buf = buf.slice(0, t.changes.from) + t.changes.insert + buf.slice(t.changes.to); } };
+    await p.addCard(todayPath, 'Work', 'Again', null);
+    assert.ok(T.getBlockBody(buf, T.BLOCK.board).endsWith('- [ ] Added\n- [ ] Again'));
+    assert.ok(!spec.scrollIntoView);
   });
 
   await test('board: add straight into Doing, paste several lines into Done, subtasks from the menu', async () => {
@@ -938,9 +945,11 @@ async function test(name, fn) {
     }
     const group = el.querySelector('.sl-carryover .sl-group-head input.sl-check');
     assert.ok(group.indeterminate, 'group box shows a partial selection');
+    assert.strictEqual(el.querySelectorAll('.sl-item.is-selected').length, 2, 'ticked rows are highlighted');
     const bulk = [...el.querySelectorAll('.sl-carryover .sl-live-head button')].map((b) => b.textContent);
-    assert.deepStrictEqual(bulk, ['Move 2 to today', 'Done (2)', 'Archive (2)', 'Clear']);
-    fire([...el.querySelectorAll('.sl-carryover .sl-live-head button')].find((b) => b.textContent === 'Archive (2)'), 'click');
+    assert.deepStrictEqual(bulk, ['Move to today', 'Done', 'Archive', 'Clear']);
+    assert.strictEqual(el.querySelector('.sl-carryover .sl-live-label').textContent, '2 selected');
+    fire([...el.querySelectorAll('.sl-carryover .sl-live-head button')].find((b) => b.textContent === 'Archive'), 'click');
     await tick(); await tick(); await tick();
     assert.ok(T.getBlockBody(app.vault.files.get(p1), T.BLOCK.board).includes('- [-] A\n- [/] B\n- [-] C'));
     assert.deepStrictEqual([...el.querySelectorAll('.sl-carryover .sl-live-head button')].map((b) => b.textContent), ['Move all to today']);

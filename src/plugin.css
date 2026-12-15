@@ -93,6 +93,11 @@
   display: none;
 }
 
+/* Set by holdScroll() while it keeps the view in place, so the browser doesn't adjust it too. */
+.sl-hold-scroll {
+  overflow-anchor: none;
+}
+
 /* Counts per lane: "2 to do", "1 doing", "3 done". */
 .sl-counts {
   display: inline-flex;
@@ -665,9 +670,10 @@
 /* Catch up: left behind, from previous days */
 
 .sl-live {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   transition: opacity 0.15s;
 }
 
@@ -681,27 +687,48 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-height: 28px;
+  padding: 0 11px; /* a group's padding and border, so every checkbox sits in one column */
 }
 
+.sl-live-label {
+  margin-right: 4px;
+  color: var(--text-muted);
+}
+
+.sl-live-head.has-selection .sl-live-label {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-btn.sl-quiet {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+
+/* Groups look like the board's categories: one panel each, with plain rows inside. */
 .sl-group {
   --sl-cat: var(--interactive-accent);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  padding: 6px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
 }
 
 .sl-group-head {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 28px;
   font-weight: var(--font-semibold);
-  padding: 0 2px;
 }
 
-.sl-group-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.sl-group-head .sl-btn.sl-icon {
+  min-width: 22px;
+  padding: 0 2px;
+  margin-right: -4px;
 }
 
 .sl-group.is-minimized .sl-group-list {
@@ -718,29 +745,28 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px 8px;
-  border-radius: var(--radius-s);
-  background: var(--background-secondary);
-  border: 1px solid var(--background-modifier-border);
-  border-left: 3px solid var(--sl-cat);
+  min-height: 36px;
+  margin-inline: -6px;
+  padding: 4px 6px;
+  border-top: 1px solid var(--background-modifier-border);
 }
 
-.sl-carryover .sl-urgency-row-3 {
-  border-left-color: var(--color-red);
+.sl-item:hover {
+  background: var(--background-modifier-hover);
 }
 
-.sl-carryover .sl-urgency-row-4 {
-  border-left: 5px solid var(--color-red);
-  background: rgba(var(--color-red-rgb), 0.07);
+.sl-item.is-selected {
+  background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
 }
 
-.sl-previous .sl-item {
-  border-left-color: var(--color-blue);
+/* One width for all the badges up to three digits, so the texts line up. */
+.sl-item .sl-age {
+  min-width: 40px;
+  text-align: center;
 }
 
 .sl-item-text {
-  flex: 1 1 200px;
+  flex: 1 1 auto;
   min-width: 0;
   word-break: break-word;
 }
@@ -751,10 +777,45 @@
   white-space: nowrap;
 }
 
+.sl-item .sl-src {
+  text-decoration: none;
+}
+
+.sl-item .sl-src:hover {
+  text-decoration: underline;
+}
+
 .sl-actions {
   display: flex;
+  align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+}
+
+.sl-item .sl-actions {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 0;
+}
+
+/* Narrow panes and phones: the text takes the full row, date and actions go under it. */
+@container (max-width: 480px) {
+  .sl-carryover .sl-item {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .sl-carryover .sl-item-text {
+    flex-basis: calc(100% - 80px);
+  }
+
+  .sl-carryover .sl-item > .sl-item-text + * {
+    margin-left: 72px; /* under the text: past the checkbox and the badge */
+  }
+
+  .sl-carryover .sl-item .sl-actions {
+    margin-left: auto;
+  }
 }
 
 /* Notes bar: one dashed slot per note section the page doesn't have yet. The plan bar holds the
@@ -844,14 +905,10 @@
   opacity: 1;
 }
 
-/* Room around each sheet. Reading view takes margins; in Live Preview the callout sits in an
-   editor widget, which gets padding instead so CodeMirror measures its height right. */
+/* Room around each sheet in Reading view. Live Preview gets none: there the callout sits in an
+   editor widget, and CodeMirror measures its height wrong when its content has margins. */
 .markdown-preview-view .callout[data-callout^='studiolo-'] {
   margin-block: var(--size-4-6);
-}
-
-.studiolo .cm-embed-block.cm-callout:has(> .callout[data-callout^='studiolo-']) {
-  padding-block: var(--size-4-3);
 }
 
 /* The brainstorm sits between the Plan title and the board, so it gets a tint of its own to
